@@ -95,7 +95,19 @@ const Library = {
         document.getElementById('logoHome')?.addEventListener('click', () => {
             if (App.currentView === 'readerView') {
                 Reader.flushSaveProgress();
-                TTS.stop();
+                if (window.TTSEngine && typeof window.TTSEngine.hardReset === 'function') {
+                    window.TTSEngine.hardReset();
+                } else if (typeof TTS !== 'undefined' && TTS.stop) {
+                    TTS.stop();
+                }
+                try {
+                    if (Reader.rendition) { Reader.rendition.destroy(); Reader.rendition = null; }
+                    if (Reader.bookData) { Reader.bookData.destroy(); Reader.bookData = null; }
+                } catch (e) {}
+                Reader.book = null;
+                Reader.bookId = null;
+                const viewer = document.getElementById('viewer');
+                if (viewer) viewer.innerHTML = '';
                 App.switchView('libraryView');
                 this.loadBooks();
             }
@@ -184,17 +196,27 @@ const Library = {
 
         const book = reading[0];
         const pct = (book.progressPercentage || 0).toFixed(1);
+        const chapterProgressPill = (book.totalChapters && typeof book.chapterIndex === 'number' && book.chapterIndex > 0)
+            ? `<span class="continue-stat-pill"><i class="ri-bookmark-2-line"></i> Chương ${book.chapterIndex} / ${book.totalChapters}</span>`
+            : '';
         const coverHtml = book.coverPath
             ? `<img class="continue-banner-cover" src="/api/books/${book.id}/cover" alt="${this.escHtml(book.title)}" onerror="this.style.display='none'">`
-            : `<div class="continue-banner-cover-placeholder">📖</div>`;
+            : `<div class="continue-banner-cover-placeholder"><i class="ri-book-open-fill"></i></div>`;
+        const backdropHtml = book.coverPath
+            ? `<div class="continue-banner-backdrop" style="background-image:url('/api/books/${book.id}/cover')"></div>`
+            : '';
 
         banner.innerHTML = `
             <div class="continue-reading-banner" id="continueBannerCard">
-                ${coverHtml}
+                ${backdropHtml}
+                <div class="continue-banner-cover-wrap">${coverHtml}</div>
                 <div class="continue-banner-info">
-                    <div class="continue-banner-label">✦ Tiếp tục đọc</div>
+                    <div class="continue-banner-top-row">
+                        <div class="continue-banner-label"><i class="ri-sparkling-2-fill"></i> Tiếp tục đọc</div>
+                        ${chapterProgressPill}
+                    </div>
                     <div class="continue-banner-title" title="${this.escHtml(book.title)}">${this.escHtml(book.title)}</div>
-                    <div class="continue-banner-chapter">${book.chapterTitle ? `<i class="ri-book-mark-line"></i> Đang đọc: <strong>${this.escHtml(book.chapterTitle)}</strong>` : this.escHtml(book.author || 'Chưa rõ tác giả')}</div>
+                    <div class="continue-banner-chapter">${book.chapterTitle ? `<i class="ri-book-mark-line"></i> <span>${this.escHtml(book.chapterTitle)}</span>` : this.escHtml(book.author || 'Chưa rõ tác giả')}</div>
                     <div class="continue-banner-progress">
                         <div class="continue-progress-track">
                             <div class="continue-progress-fill" style="width:${pct}%"></div>
@@ -215,6 +237,9 @@ const Library = {
 
         banner.style.display = 'block';
 
+        document.getElementById('continueBannerCard')?.addEventListener('click', (e) => {
+            if (!e.target.closest('button')) this.openReader(book.id);
+        });
         document.getElementById('btnContinueRead')?.addEventListener('click', () => this.openReader(book.id));
         document.getElementById('btnContinueListen')?.addEventListener('click', () => {
             this.openReader(book.id, true);
@@ -299,6 +324,15 @@ const Library = {
         const grid = document.getElementById('bookGrid');
         if (!grid) return;
 
+        const countEl = document.getElementById('libraryBookCount');
+        if (countEl) {
+            const total = this.books?.length || 0;
+            const shown = booksToRender?.length || 0;
+            countEl.textContent = total > 0
+                ? (shown === total ? `${total} cuốn` : `${shown} / ${total} cuốn`)
+                : '';
+        }
+
         grid.innerHTML = '';
 
         if (!booksToRender || booksToRender.length === 0) {
@@ -321,25 +355,22 @@ const Library = {
             const isCompleted = pct >= 99.0;
 
             let statusLabel = 'Chưa đọc';
-            let statusBadgeColor = 'var(--text-muted)';
-            let statusBadgeBg = 'var(--bg-secondary)';
+            let statusClass = 'status-unread';
 
             if (isCompleted) {
                 statusLabel = 'Hoàn thành';
-                statusBadgeColor = '#10b981';
-                statusBadgeBg = 'rgba(16,185,129,0.12)';
+                statusClass = 'status-done';
             } else if (hasStarted) {
                 statusLabel = 'Đang đọc';
-                statusBadgeColor = 'var(--accent)';
-                statusBadgeBg = 'var(--accent-soft)';
+                statusClass = 'status-reading';
             }
 
             // Chi tiết số chương
             let progressDetail = '';
             if (book.totalChapters && typeof book.chapterIndex === 'number' && book.chapterIndex > 0) {
-                progressDetail = `Chương ${book.chapterIndex}/${book.totalChapters}`;
+                progressDetail = `Ch. ${book.chapterIndex}/${book.totalChapters}`;
             } else if (book.totalChapters) {
-                progressDetail = `${book.totalChapters} chương`;
+                progressDetail = `${book.totalChapters} ch.`;
             }
 
             // Định dạng gốc (EPUB, PDF, MOBI, AZW3, TXT, DOCX)
@@ -351,40 +382,51 @@ const Library = {
                 ? `<img class="cover-img" src="/api/books/${book.id}/cover" alt="${this.escHtml(book.title)}" loading="lazy" onerror="this.outerHTML=Library.generateFallbackCoverHtml(${JSON.stringify(book).replace(/"/g, '&quot;')})">`
                 : this.generateFallbackCoverHtml(book);
 
+            const barWidth = isCompleted ? 100 : (pct > 0 ? pct : (hasStarted ? 3 : 0));
+
             card.innerHTML = `
-                <div class="cover-wrapper">${coverHtml}${fmtBadgeHtml}</div>
+                <div class="cover-wrapper">
+                    ${coverHtml}
+                    ${fmtBadgeHtml}
+                    <div class="cover-quick-actions">
+                        <button class="cover-action-btn btn-edit" title="Sửa thông tin sách">
+                            <i class="ri-edit-line"></i>
+                        </button>
+                        <button class="cover-action-btn btn-delete" title="Xóa sách">
+                            <i class="ri-delete-bin-line"></i>
+                        </button>
+                    </div>
+                    ${barWidth > 0 ? `<div class="cover-progress-track"><div class="cover-progress-fill" style="width:${barWidth}%"></div></div>` : ''}
+                </div>
                 <div class="book-info">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.3rem;">
-                        <span style="font-size:0.72rem;font-weight:600;padding:2px 8px;border-radius:12px;background:${statusBadgeBg};color:${statusBadgeColor};">${statusLabel}</span>
-                        ${progressDetail ? `<span style="font-size:0.72rem;color:var(--text-muted);font-weight:500;">${progressDetail}</span>` : ''}
+                    <div class="book-meta-row">
+                        <span class="book-status-pill ${statusClass}">${statusLabel}</span>
+                        ${progressDetail ? `<span class="book-chapter-count">${progressDetail}</span>` : ''}
                     </div>
                     <h3 class="book-title" title="${this.escHtml(book.title)}">${this.escHtml(book.title)}</h3>
-                    <p class="book-author">${this.escHtml(book.author || 'Chưa rõ tác giả')}</p>
+                    <p class="book-author" title="${this.escHtml(book.author || 'Chưa rõ tác giả')}">${this.escHtml(book.author || 'Chưa rõ tác giả')}</p>
                     <div class="progress-section">
-                        ${book.chapterTitle ? `<div class="book-chapter-badge" title="${this.escHtml(book.chapterTitle)}"><i class="ri-book-mark-line"></i> Đang đọc: ${this.escHtml(book.chapterTitle)}</div>` : ''}
+                        ${book.chapterTitle ? `<div class="book-chapter-badge" title="${this.escHtml(book.chapterTitle)}"><i class="ri-book-mark-line"></i> <span>${this.escHtml(book.chapterTitle)}</span></div>` : '<div class="book-chapter-badge empty-slot"></div>'}
                         <div class="progress-bar-bg">
-                            <div class="progress-bar-fill" style="width:${isCompleted ? 100 : (pct > 0 ? pct : (hasStarted ? 2 : 0))}%"></div>
+                            <div class="progress-bar-fill" style="width:${barWidth}%"></div>
                         </div>
                         <div class="progress-text">
                             <span>${hasStarted ? (isCompleted ? '100%' : `${pct}%`) : '0%'}</span>
-                            <span>${isCompleted ? 'Đã xong' : (hasStarted ? 'Tiếp tục' : 'Bắt đầu')}</span>
+                            <span>${isCompleted ? 'Đã xong' : (hasStarted ? 'Đọc tiếp' : 'Bắt đầu')}</span>
                         </div>
                     </div>
                 </div>
                 <div class="book-actions">
                     <button class="btn btn-primary btn-read" style="flex:1;">
-                        <i class="ri-book-read-line"></i> Đọc
-                    </button>
-                    <button class="btn btn-secondary btn-icon btn-edit" title="Sửa thông tin sách">
-                        <i class="ri-edit-line"></i>
-                    </button>
-                    <button class="btn btn-danger btn-icon btn-delete" title="Xóa sách">
-                        <i class="ri-delete-bin-line"></i>
+                        <i class="ri-book-read-line"></i> ${hasStarted && !isCompleted ? 'Đọc tiếp' : 'Đọc ngay'}
                     </button>
                 </div>
             `;
 
-            card.querySelector('.btn-read')?.addEventListener('click', () => this.openReader(book.id));
+            card.querySelector('.btn-read')?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this.openReader(book.id);
+            });
             card.querySelector('.btn-edit')?.addEventListener('click', (e) => {
                 e.stopPropagation();
                 this.openEditModal(book);
@@ -393,7 +435,7 @@ const Library = {
                 e.stopPropagation();
                 this.deleteBook(book.id, book.title);
             });
-            card.querySelector('.cover-wrapper')?.addEventListener('click', () => this.openReader(book.id));
+            card.addEventListener('click', () => this.openReader(book.id));
 
             grid.appendChild(card);
         });

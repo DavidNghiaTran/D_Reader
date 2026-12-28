@@ -1,29 +1,114 @@
 /**
- * D_Reader Modular TTS Engine (Google TTS & Web Speech API)
+ * D_Reader Modular TTS Engine (Edge Neural TTS, Google TTS & Web Speech API)
  * State Machine: IDLE | LOADING | PLAYING | PAUSED | STOPPED | ERROR
  */
 const TTSEngine = {
+    // Danh sách giọng nữ mặc định đồng bộ với VoiceCatalog.java (hiển thị tức thì 0ms)
+    DEFAULT_SERVER_VOICES: [
+        {
+            id: 'edge-emma-vi',
+            name: 'Minh Thư — Nữ Bắc Thanh Thoát',
+            description: 'Giọng nữ Neural mềm mại, thanh tao, phát âm tròn vành rõ dấu tiếng Việt, nghe rất êm tai.',
+            engine: 'edge-neural',
+            gender: 'female',
+            styleTag: 'Thanh thoát',
+            group: 'neural',
+            recommended: true
+        },
+        {
+            id: 'edge-thalita-vi',
+            name: 'Thảo Linh — Nữ Trẻ Trung Sáng Rõ',
+            description: 'Giọng nữ Neural tươi trẻ, trong sáng và rõ chữ, rất hợp nghe tiểu thuyết hiện đại & ngôn tình.',
+            engine: 'edge-neural',
+            gender: 'female',
+            styleTag: 'Trẻ trung',
+            group: 'neural',
+            recommended: false
+        },
+        {
+            id: 'edge-ava-vi',
+            name: 'Thanh Hà — Nữ Dịu Dàng Trầm Lắng',
+            description: 'Giọng nữ Neural ấm áp, điềm đạm và mượt mà, tạo cảm giác thư thái khi nghe truyện dài kỳ.',
+            engine: 'edge-neural',
+            gender: 'female',
+            styleTag: 'Dịu dàng',
+            group: 'neural',
+            recommended: false
+        },
+        {
+            id: 'edge-hoaimy-warm',
+            name: 'Thanh Hà Trầm Ấm — Kể Chuyện Đêm',
+            description: 'Sắc thái nữ trầm dịu, khoan thai và sâu lắng, lý tưởng để nghe truyện thư giãn buổi tối.',
+            engine: 'edge-neural',
+            gender: 'female',
+            styleTag: 'Trầm ấm',
+            group: 'neural',
+            recommended: false
+        },
+        {
+            id: 'edge-hoaimy-sweet',
+            name: 'Minh Thư Trong Trẻo — Nhẹ Nhàng',
+            description: 'Sắc thái nữ sáng nhẹ, tươi tắn và linh hoạt, nhịp đọc nhanh nhẹn dễ nghe.',
+            engine: 'edge-neural',
+            gender: 'female',
+            styleTag: 'Trong trẻo',
+            group: 'neural',
+            recommended: false
+        },
+        {
+            id: 'edge-hoaimy',
+            name: 'Hoài Mỹ — Nữ Việt Bản Địa',
+            description: 'Giọng nữ Việt Nam chuẩn bản địa (tự động chuyển giọng Neural dự phòng nếu máy chủ Microsoft chập chờn).',
+            engine: 'edge-neural',
+            gender: 'female',
+            styleTag: 'Tự nhiên',
+            group: 'neural',
+            recommended: false
+        },
+        {
+            id: 'google-translate-vi',
+            name: 'Google Tiếng Việt — Nữ Chuẩn Siêu Nhanh',
+            description: 'Giọng nữ Google kinh điển, phản hồi cực nhanh và độ ổn định cao.',
+            engine: 'google',
+            gender: 'female',
+            styleTag: 'Siêu nhanh',
+            group: 'google',
+            recommended: false
+        }
+    ],
+
     // State
     status: 'IDLE', // IDLE, LOADING, PLAYING, PAUSED, STOPPED, ERROR
     sentences: [],  // [{ id: 0, clean: "...", raw: "..." }]
     currentIndex: 0,
     isTurningPage: false,
     playToken: 0,
+    currentBookId: null,
 
     // Concurrency & Network Control
     currentFetchController: null,
+    inFlightFetches: new Map(), // cacheKey -> { promise, controller, index }
     startTimeout: null,
+    _navStartTimer: null,
+    voiceSwitchTimer: null,
+    pitchChangeTimer: null,
     rate: 1.0,
     isPlaying: false,
     isPaused: false,
+    lastFallbackNoticeAt: 0,
+    lastWarmupAt: 0,
 
     // Audio Providers
-    audioPlayer: null, // HTML5 Audio for Google Cloud TTS
-    audioBlobCache: new Map(), // Blob URL cache: index -> blobUrl (pre-fetched N+1, N+2)
+    audioPlayer: null, // HTML5 Audio for Edge Neural / Google TTS
+    previewAudio: null, // Audio riêng cho chức năng Nghe thử giọng
+    previewFetchController: null,
+    isPreviewPlaying: false,
+    audioBlobCache: new Map(), // cacheKey -> { blobUrl, index, voiceUri }
     nextAudioCache: { index: -1, blobUrl: null }, // Compatibility fallback
     synth: window.speechSynthesis,
     voices: [],
-    selectedVoiceUri: 'google-translate-vi',
+    serverVoices: [],
+    selectedVoiceUri: 'edge-emma-vi',
 
     // Highlight tracking
     highlightElement: null,
@@ -38,9 +123,12 @@ const TTSEngine = {
 
     init() {
         this.audioPlayer = new Audio();
+        this.previewAudio = new Audio();
+        this.serverVoices = [...this.DEFAULT_SERVER_VOICES];
 
         this.bindEvents();
         this.populateVoiceSelect();
+        this.loadServerVoices();
         this.checkTtsStatus();
 
         if (this.synth && this.synth.onvoiceschanged !== undefined) {
@@ -53,10 +141,94 @@ const TTSEngine = {
         // No-op for compatibility
     },
 
+    async loadServerVoices() {
+        try {
+            const res = await fetch('/api/tts/voices');
+            if (res.ok) {
+                const list = await res.json();
+                if (Array.isArray(list) && list.length > 0) {
+                    this.serverVoices = list;
+                    this.populateVoiceSelect();
+                }
+            }
+        } catch (e) {
+            // Giữ danh sách mặc định DEFAULT_SERVER_VOICES nếu server chưa phản hồi
+        }
+    },
+
+    warmup(force = false) {
+        if (!this.isEdgeVoice(this.selectedVoiceUri) && !force) return;
+        const now = Date.now();
+        if (!force && now - this.lastWarmupAt < 30000) return;
+        this.lastWarmupAt = now;
+        fetch('/api/tts/warmup', { method: 'POST' }).catch(() => {});
+    },
+
+    isLocalVoice(voiceUri = this.selectedVoiceUri) {
+        return typeof voiceUri === 'string' && voiceUri.startsWith('local:');
+    },
+
+    isEdgeVoice(voiceUri = this.selectedVoiceUri) {
+        if (!voiceUri || this.isLocalVoice(voiceUri)) return false;
+        const found = this.getServerVoiceMeta(voiceUri);
+        return found ? found.engine === 'edge-neural' : voiceUri.startsWith('edge-');
+    },
+
+    getServerVoiceMeta(voiceUri = this.selectedVoiceUri) {
+        const list = (this.serverVoices && this.serverVoices.length) ? this.serverVoices : this.DEFAULT_SERVER_VOICES;
+        return list.find(v => v.id === voiceUri) || null;
+    },
+
+    normalizeVoiceUri(uri) {
+        if (!uri || typeof uri !== 'string') return 'edge-emma-vi';
+        const trimmed = uri.trim();
+        if (trimmed === 'google-vi-online' || trimmed === 'google') return 'google-translate-vi';
+        if (trimmed === 'vi-VN-HoaiMyNeural') return 'edge-hoaimy';
+        if (trimmed === 'en-US-EmmaMultilingualNeural') return 'edge-emma-vi';
+        if (trimmed === 'pt-BR-ThalitaMultilingualNeural') return 'edge-thalita-vi';
+        if (trimmed === 'en-US-AvaMultilingualNeural') return 'edge-ava-vi';
+        if (trimmed.startsWith('local:')) return trimmed;
+        if (this.getServerVoiceMeta(trimmed)) return trimmed;
+        return 'edge-emma-vi';
+    },
+
+    getVoiceDisplayName(voiceUri = this.selectedVoiceUri) {
+        if (this.isLocalVoice(voiceUri)) {
+            const rawUri = voiceUri.replace('local:', '');
+            const local = ('speechSynthesis' in window)
+                ? window.speechSynthesis.getVoices().find(v => (v.voiceURI || v.name) === rawUri)
+                : null;
+            return local ? local.name : 'Giọng trình duyệt';
+        }
+        const meta = this.getServerVoiceMeta(voiceUri);
+        return meta ? meta.name : 'Hoài Mỹ';
+    },
+
+    getCurrentRate() {
+        const rateInput = document.getElementById('inputTtsRate');
+        const val = rateInput ? parseFloat(rateInput.value) : (Reader.settings?.ttsRate || this.rate || 1.0);
+        return Number.isFinite(val) ? Math.max(0.5, Math.min(4.0, val)) : 1.0;
+    },
+
+    getCurrentPitch() {
+        const pitchInput = document.getElementById('inputTtsPitch');
+        const val = pitchInput ? parseFloat(pitchInput.value) : (Reader.settings?.ttsPitch || 1.0);
+        if (!Number.isFinite(val)) return 1.0;
+        const clamped = Math.max(0.8, Math.min(1.2, val));
+        return Math.round(clamped * 20) / 20;
+    },
+
+    getCurrentVolume() {
+        const volumeInput = document.getElementById('inputTtsVolume');
+        const val = volumeInput ? parseFloat(volumeInput.value) : (Reader.settings?.ttsVolume != null ? Reader.settings.ttsVolume : 1.0);
+        return Number.isFinite(val) ? Math.max(0, Math.min(1, val)) : 1.0;
+    },
+
     bindEvents() {
         const btnPlay = document.getElementById('btnTtsPlay');
         const btnStop = document.getElementById('btnTtsStop');
         const voiceSelect = document.getElementById('selectVoice');
+        const btnPreview = document.getElementById('btnPreviewVoice');
         const rateInput = document.getElementById('inputTtsRate');
         const pitchInput = document.getElementById('inputTtsPitch');
 
@@ -99,9 +271,13 @@ const TTSEngine = {
         if (btnTogglePopover && popover) {
             btnTogglePopover.addEventListener('click', (e) => {
                 e.stopPropagation();
-                popover.classList.toggle('active');
-                if (popover.classList.contains('active')) {
+                const willOpen = !popover.classList.contains('active');
+                popover.classList.toggle('active', willOpen);
+                if (willOpen) {
                     this.checkTtsStatus();
+                    this.warmup(true);
+                } else {
+                    this.stopPreview();
                 }
             });
         }
@@ -110,6 +286,7 @@ const TTSEngine = {
             btnClosePopover.addEventListener('click', (e) => {
                 e.stopPropagation();
                 popover.classList.remove('active');
+                this.stopPreview();
             });
         }
 
@@ -133,15 +310,21 @@ const TTSEngine = {
             if (popover && popover.classList.contains('active')) {
                 if (!popover.contains(e.target) && !btnTogglePopover?.contains(e.target) && !btnQuickSpeed?.contains(e.target)) {
                     popover.classList.remove('active');
+                    this.stopPreview();
                 }
             }
         });
 
         if (voiceSelect) {
             voiceSelect.addEventListener('change', (e) => {
-                this.selectedVoiceUri = e.target.value;
-                Reader.settings.voiceUri = this.selectedVoiceUri;
-                Reader.saveSettings();
+                this.changeVoice(e.target.value);
+            });
+        }
+
+        if (btnPreview) {
+            btnPreview.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this.togglePreviewVoice();
             });
         }
 
@@ -176,9 +359,22 @@ const TTSEngine = {
             pitchInput.addEventListener('input', (e) => {
                 const pitch = parseFloat(e.target.value);
                 const display = document.getElementById('ttsPitchDisplay');
-                if (display) display.textContent = `${pitch.toFixed(1)}`;
+                if (display) display.textContent = `${pitch.toFixed(2).replace(/0$/, '')}`;
                 Reader.settings.ttsPitch = pitch;
                 Reader.saveSettings();
+
+                // Nếu đang dùng giọng Edge Neural, dọn nhẹ cache prefetch pitch cũ để câu sau áp dụng cao độ mới mượt mà
+                if (this.isEdgeVoice(this.selectedVoiceUri)) {
+                    if (this.pitchChangeTimer) clearTimeout(this.pitchChangeTimer);
+                    this.pitchChangeTimer = setTimeout(() => {
+                        this.pitchChangeTimer = null;
+                        this.abortPrefetchFetchesOnly();
+                        this.clearAudioBlobCache();
+                        if (this.status === 'PLAYING') {
+                            this.prefetchWindow(this.currentIndex, this.playToken);
+                        }
+                    }, 220);
+                }
             });
         }
 
@@ -193,13 +389,224 @@ const TTSEngine = {
                 if (this.audioPlayer) {
                     this.audioPlayer.volume = volume;
                 }
+                if (this.previewAudio) {
+                    this.previewAudio.volume = volume;
+                }
             });
+        }
+    },
+
+    /**
+     * Thay đổi giọng đọc tức thì, không lag, không chồng tiếng, không lỗi race-condition.
+     */
+    changeVoice(newVoiceUri) {
+        const normalized = this.normalizeVoiceUri(newVoiceUri);
+        const voiceChanged = normalized !== this.selectedVoiceUri;
+
+        this.selectedVoiceUri = normalized;
+        const voiceName = this.getVoiceDisplayName(normalized);
+
+        if (window.Reader && Reader.settings) {
+            Reader.settings.voiceUri = normalized;
+            Reader.settings.voiceName = voiceName;
+            Reader.settings.voiceLang = 'vi-VN';
+            Reader.saveSettings();
+        }
+
+        const select = document.getElementById('selectVoice');
+        if (select && select.value !== normalized) {
+            select.value = normalized;
+        }
+
+        this.updateVoiceDescription();
+        this.checkTtsStatus();
+        this.stopPreview();
+
+        if (this.isEdgeVoice(normalized)) {
+            this.warmup();
+        }
+
+        if (!voiceChanged) return;
+
+        // Hủy timer chuyển giọng cũ nếu người dùng lướt chọn nhanh nhiều giọng liên tiếp
+        if (this.voiceSwitchTimer) {
+            clearTimeout(this.voiceSwitchTimer);
+            this.voiceSwitchTimer = null;
+        }
+
+        const wasActive = (this.status === 'PLAYING' || this.status === 'LOADING') && !this.isTurningPage;
+        const wasPaused = (this.status === 'PAUSED');
+
+        // Hủy sạch toàn bộ fetch & cache blob của giọng cũ (0ms, tránh rò rỉ bộ nhớ & phát nhầm giọng cũ)
+        this.abortAllFetches();
+        this.clearAudioBlobCache();
+
+        if (wasActive) {
+            this.playToken = (this.playToken || 0) + 1;
+            const switchToken = this.playToken;
+
+            this.stopAudioElementSilently();
+            if (this.synth) {
+                try { this.synth.cancel(); } catch (e) {}
+            }
+
+            // Giữ nguyên sentences, currentIndex và highlight câu đang đọc để không giật màn hình
+            this.errorCount = 0;
+            this.setStatus('LOADING');
+            const shortLabel = voiceName.split('—')[0].trim();
+            this.updateStatusText(`Đang chuyển sang giọng ${shortLabel}...`);
+
+            // Debounce ngắn 120ms giúp lướt chọn nhiều giọng liên tục cực mượt, chỉ tải giọng cuối cùng
+            this.voiceSwitchTimer = setTimeout(() => {
+                this.voiceSwitchTimer = null;
+                if (this.playToken !== switchToken) return;
+                if (!this.sentences || this.sentences.length === 0) {
+                    this.start();
+                    return;
+                }
+                this.setStatus('PLAYING');
+                this.speakSentenceQueue();
+            }, 120);
+        } else if (wasPaused) {
+            // Đang tạm dừng: làm sạch nguồn audio cũ để khi bấm Tiếp tục sẽ phát bằng giọng MỚI
+            this.playToken = (this.playToken || 0) + 1;
+            this.stopAudioElementSilently();
+            if (this.synth) {
+                try { this.synth.cancel(); } catch (e) {}
+            }
+            const shortLabel = voiceName.split('—')[0].trim();
+            this.updateStatusText(`Đã chọn giọng ${shortLabel} (Tạm dừng)`);
+        }
+    },
+
+    /** Nghe thử nhanh 1 câu mẫu của giọng đang chọn mà không ảnh hưởng vị trí đọc */
+    async togglePreviewVoice() {
+        if (this.isPreviewPlaying) {
+            this.stopPreview();
+            return;
+        }
+
+        const btn = document.getElementById('btnPreviewVoice');
+        const voiceUri = this.selectedVoiceUri;
+
+        // Tạm dừng truyện nếu đang đọc để 2 giọng không phát chồng lên nhau
+        if (this.status === 'PLAYING') {
+            this.pause();
+        }
+
+        this.stopPreview();
+        this.isPreviewPlaying = true;
+        this.updatePreviewButtonState('loading');
+
+        if (this.isLocalVoice(voiceUri)) {
+            if (!this.synth) {
+                this.stopPreview();
+                return;
+            }
+            try { this.synth.cancel(); } catch (e) {}
+            const utt = new SpeechSynthesisUtterance(
+                'Xin chào bạn, chúc bạn có những phút giây nghe truyện thật thư giãn cùng D Reader.'
+            );
+            utt.lang = 'vi-VN';
+            utt.rate = Math.min(2.0, this.getCurrentRate());
+            utt.pitch = this.getCurrentPitch();
+            utt.volume = this.getCurrentVolume();
+            const targetUri = voiceUri.replace('local:', '');
+            const localVoice = window.speechSynthesis.getVoices().find(v => (v.voiceURI || v.name) === targetUri);
+            if (localVoice) utt.voice = localVoice;
+
+            utt.onstart = () => this.updatePreviewButtonState('playing');
+            utt.onend = () => this.stopPreview();
+            utt.onerror = () => this.stopPreview();
+            this.synth.speak(utt);
+            return;
+        }
+
+        const controller = new AbortController();
+        this.previewFetchController = controller;
+
+        try {
+            const url = `/api/tts/preview?voice=${encodeURIComponent(voiceUri)}`;
+            const res = await fetch(url, { signal: controller.signal });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const blob = await res.blob();
+            if (this.previewFetchController !== controller || !this.isPreviewPlaying) return;
+
+            const blobUrl = URL.createObjectURL(blob);
+            this._previewBlobUrl = blobUrl;
+
+            if (!this.previewAudio) this.previewAudio = new Audio();
+            this.previewAudio.onended = () => this.stopPreview();
+            this.previewAudio.onerror = () => this.stopPreview();
+            this.previewAudio.onplaying = () => {
+                if (this.isPreviewPlaying) this.updatePreviewButtonState('playing');
+            };
+            this.previewAudio.src = blobUrl;
+            this.previewAudio.volume = this.getCurrentVolume();
+            this.previewAudio.playbackRate = 1.0;
+
+            await this.previewAudio.play();
+        } catch (err) {
+            if (err && err.name !== 'AbortError') {
+                console.warn('Preview voice error:', err);
+                App?.showToast?.('Chưa thể nghe thử giọng này lúc này, thử lại sau giây lát.', 'info');
+            }
+            this.stopPreview();
+        } finally {
+            if (this.previewFetchController === controller) {
+                this.previewFetchController = null;
+            }
+            if (btn && !this.isPreviewPlaying) {
+                this.updatePreviewButtonState('idle');
+            }
+        }
+    },
+
+    stopPreview() {
+        this.isPreviewPlaying = false;
+        if (this.previewFetchController) {
+            try { this.previewFetchController.abort(); } catch (e) {}
+            this.previewFetchController = null;
+        }
+        if (this.previewAudio) {
+            this.previewAudio.onended = null;
+            this.previewAudio.onerror = null;
+            this.previewAudio.onplaying = null;
+            try { this.previewAudio.pause(); } catch (e) {}
+            try { this.previewAudio.removeAttribute('src'); } catch (e) {}
+        }
+        if (this._previewBlobUrl) {
+            try { URL.revokeObjectURL(this._previewBlobUrl); } catch (e) {}
+            this._previewBlobUrl = null;
+        }
+        if (this.isLocalVoice(this.selectedVoiceUri) && this.status !== 'PLAYING' && this.synth) {
+            try { this.synth.cancel(); } catch (e) {}
+        }
+        this.updatePreviewButtonState('idle');
+    },
+
+    updatePreviewButtonState(state) {
+        const btn = document.getElementById('btnPreviewVoice');
+        if (!btn) return;
+        btn.classList.remove('playing', 'loading');
+        if (state === 'loading') {
+            btn.classList.add('loading');
+            btn.innerHTML = '<i class="ri-loader-4-line ri-spin"></i>';
+            btn.title = 'Đang tải giọng nghe thử...';
+        } else if (state === 'playing') {
+            btn.classList.add('playing');
+            btn.innerHTML = '<i class="ri-stop-circle-line"></i>';
+            btn.title = 'Dừng nghe thử';
+        } else {
+            btn.innerHTML = '<i class="ri-volume-up-line"></i>';
+            btn.title = 'Nghe thử giọng đang chọn';
         }
     },
 
     syncControlsFromSettings() {
         const rateInput = document.getElementById('inputTtsRate');
         if (rateInput && Reader.settings.ttsRate != null) {
+            this.rate = Reader.settings.ttsRate;
             rateInput.value = Reader.settings.ttsRate;
             const d = document.getElementById('ttsRateDisplay');
             if (d) d.textContent = `${Reader.settings.ttsRate.toFixed(1)}x`;
@@ -212,7 +619,7 @@ const TTSEngine = {
         if (pitchInput && Reader.settings.ttsPitch != null) {
             pitchInput.value = Reader.settings.ttsPitch;
             const d = document.getElementById('ttsPitchDisplay');
-            if (d) d.textContent = `${Reader.settings.ttsPitch.toFixed(1)}`;
+            if (d) d.textContent = `${Reader.settings.ttsPitch.toFixed(2).replace(/0$/, '')}`;
         }
 
         const volumeInput = document.getElementById('inputTtsVolume');
@@ -224,6 +631,27 @@ const TTSEngine = {
         }
         if (this.audioPlayer) {
             this.audioPlayer.volume = volume;
+        }
+        if (this.previewAudio) {
+            this.previewAudio.volume = volume;
+        }
+
+        // Đồng bộ giọng đọc đã lưu từ DB
+        if (Reader.settings.voiceUri) {
+            const normalized = this.normalizeVoiceUri(Reader.settings.voiceUri);
+            this.selectedVoiceUri = normalized;
+            const select = document.getElementById('selectVoice');
+            if (select) {
+                select.value = normalized;
+                if (!select.value) {
+                    this.populateVoiceSelect();
+                }
+            }
+            this.updateVoiceDescription();
+            this.checkTtsStatus();
+            if (this.isEdgeVoice(normalized)) {
+                this.warmup();
+            }
         }
     },
 
@@ -242,94 +670,297 @@ const TTSEngine = {
         const select = document.getElementById('selectVoice') || document.getElementById('selectTtsVoice');
         if (!select) return;
 
+        const list = (this.serverVoices && this.serverVoices.length) ? this.serverVoices : this.DEFAULT_SERVER_VOICES;
+        const neuralVoices = list.filter(v => v.engine === 'edge-neural');
+        const googleVoices = list.filter(v => v.engine === 'google');
+
         select.innerHTML = '';
 
-        // 1. Giọng Google chuẩn (Stream MP3 từ Backend - Ổn định nhất)
-        const optGoogleCloud = document.createElement('option');
-        optGoogleCloud.value = 'google-translate-vi';
-        optGoogleCloud.textContent = '🌐 Google Tiếng Việt (Chuẩn - Ổn định nhất)';
-        select.appendChild(optGoogleCloud);
+        // Nhóm 1: Giọng Nữ Neural Mượt Mà (Microsoft Edge Neural)
+        if (neuralVoices.length > 0) {
+            const grpNeural = document.createElement('optgroup');
+            grpNeural.label = '✨ Giọng Nữ Neural Mượt Mà (Khuyên dùng)';
+            neuralVoices.forEach(v => {
+                const opt = document.createElement('option');
+                opt.value = v.id;
+                opt.textContent = v.recommended ? `★ ${v.name}` : v.name;
+                grpNeural.appendChild(opt);
+            });
+            select.appendChild(grpNeural);
+        }
 
-        // 2. Giọng Google Local trên Chrome (Dự phòng khi mất mạng)
+        // Nhóm 2: Giọng Nữ Google (Siêu nhanh, ổn định)
+        if (googleVoices.length > 0) {
+            const grpGoogle = document.createElement('optgroup');
+            grpGoogle.label = '🌐 Giọng Nữ Google (Siêu nhanh)';
+            googleVoices.forEach(v => {
+                const opt = document.createElement('option');
+                opt.value = v.id;
+                opt.textContent = v.name;
+                grpGoogle.appendChild(opt);
+            });
+            select.appendChild(grpGoogle);
+        }
+
+        // Nhóm 3: Giọng trình duyệt (Dự phòng khi mất mạng)
         if ('speechSynthesis' in window) {
             const localVoices = window.speechSynthesis.getVoices().filter(
                 v => v.lang && v.lang.toLowerCase().includes('vi')
             );
-            localVoices.forEach(v => {
-                const opt = document.createElement('option');
-                opt.value = `local:${v.voiceURI}`;
-                opt.textContent = `💻 ${v.name} (Trình duyệt)`;
-                select.appendChild(opt);
-            });
+            if (localVoices.length > 0) {
+                const grpLocal = document.createElement('optgroup');
+                grpLocal.label = '💻 Giọng Trình Duyệt (Ngoại tuyến)';
+                localVoices.forEach(v => {
+                    const opt = document.createElement('option');
+                    opt.value = `local:${v.voiceURI}`;
+                    opt.textContent = `${v.name} (Offline)`;
+                    grpLocal.appendChild(opt);
+                });
+                select.appendChild(grpLocal);
+            }
         }
 
-        // Ép về giọng Google chuẩn nếu cấu hình cũ đang lưu tên giọng VieNeu đã bị xóa
-        if (!this.selectedVoiceUri || (!this.selectedVoiceUri.startsWith('google') && !this.selectedVoiceUri.startsWith('local:'))) {
-            this.selectedVoiceUri = 'google-translate-vi';
-        }
-        if (this.selectedVoiceUri === 'google-vi-online') {
-            this.selectedVoiceUri = 'google-translate-vi';
-        }
+        // Ưu tiên giọng đã lưu trong Reader.settings nếu có
+        const preferred = (window.Reader && Reader.settings && Reader.settings.voiceUri)
+            ? Reader.settings.voiceUri
+            : this.selectedVoiceUri;
+
+        this.selectedVoiceUri = this.normalizeVoiceUri(preferred);
         select.value = this.selectedVoiceUri;
         if (!select.value) {
-            this.selectedVoiceUri = 'google-translate-vi';
+            this.selectedVoiceUri = 'edge-emma-vi';
             select.value = this.selectedVoiceUri;
         }
+
+        this.updateVoiceDescription();
+        this.checkTtsStatus();
+    },
+
+    updateVoiceDescription() {
+        const descEl = document.getElementById('ttsVoiceDesc');
+        if (!descEl) return;
+
+        if (this.isLocalVoice(this.selectedVoiceUri)) {
+            descEl.textContent = 'Giọng đọc tích hợp sẵn trên trình duyệt, hoạt động ngay cả khi không có mạng.';
+            return;
+        }
+        const meta = this.getServerVoiceMeta(this.selectedVoiceUri);
+        descEl.textContent = meta ? meta.description : '';
     },
 
     loadVoices() {
         this.populateVoiceSelect();
     },
 
-    // Tải trước các câu tiếp theo (N+1, N+2) vào bộ nhớ RAM blob URL
-    prefetchNextSentences(currentIndex, token) {
-        if (!this.sentences || !this.sentences.length) return;
-        [currentIndex + 1, currentIndex + 2].forEach(nextIdx => {
-            if (nextIdx >= this.sentences.length) return;
-            if (this.audioBlobCache && this.audioBlobCache.has(nextIdx)) return;
+    buildBlobCacheKey(sentenceIndex, voiceUri, pitch) {
+        const pitchPart = this.isEdgeVoice(voiceUri) ? pitch.toFixed(2) : '1.00';
+        return `${voiceUri}|${pitchPart}|${sentenceIndex}`;
+    },
 
-            const rawNext = this.sentences[nextIdx]?.clean || this.sentences[nextIdx]?.text || this.sentences[nextIdx]?.raw || this.sentences[nextIdx];
-            const cleanNext = this.sanitizeText(rawNext);
-            if (!cleanNext || !/[\p{L}\p{N}]/u.test(cleanNext)) return;
+    buildSpeakUrl(cleanText, voiceUri, pitch) {
+        let url = `/api/tts/speak?text=${encodeURIComponent(cleanText)}&voice=${encodeURIComponent(voiceUri)}&lang=vi`;
+        if (this.isEdgeVoice(voiceUri) && Math.abs(pitch - 1.0) >= 0.01) {
+            url += `&pitch=${pitch.toFixed(2)}`;
+        }
+        return url;
+    },
 
-            const url = `/api/tts/speak?text=${encodeURIComponent(cleanNext)}&lang=vi`;
-            fetch(url)
-                .then(res => res.ok ? res.blob() : Promise.reject())
-                .then(blob => {
-                    if (token !== this.playToken) return;
-                    if (this.audioBlobCache && !this.audioBlobCache.has(nextIdx)) {
-                        this.audioBlobCache.set(nextIdx, URL.createObjectURL(blob));
+    /**
+     * Tải audio 1 câu dưới dạng Blob URL với AbortController + gộp Promise trùng đang chạy.
+     * Nếu câu đó đang được prefetch dở, hàm sẽ chờ luôn Promise đó thay vì gửi request mới.
+     */
+    fetchSentenceAudio(sentenceIndex, voiceUri, pitch, token, isPrefetch = false) {
+        if (!this.sentences || sentenceIndex < 0 || sentenceIndex >= this.sentences.length) {
+            return Promise.resolve(null);
+        }
+
+        const cacheKey = this.buildBlobCacheKey(sentenceIndex, voiceUri, pitch);
+
+        // 1. Có sẵn trong RAM blob cache -> 0ms tức thì
+        const cached = this.audioBlobCache.get(cacheKey);
+        if (cached && cached.blobUrl) {
+            return Promise.resolve({
+                blobUrl: cached.blobUrl,
+                fallbackUsed: false,
+                actualEngine: this.isEdgeVoice(voiceUri) ? 'edge-neural' : 'google',
+                actualVoice: voiceUri
+            });
+        }
+
+        // 2. Đang có request tải dở cho đúng câu + đúng giọng + đúng phiên đọc -> dùng chung Promise!
+        const existing = this.inFlightFetches.get(cacheKey);
+        if (existing) {
+            if (existing.token === token) {
+                if (!isPrefetch) existing.isPrefetch = false;
+                return existing.promise;
+            }
+            try { existing.controller.abort(); } catch (e) {}
+            this.inFlightFetches.delete(cacheKey);
+        }
+
+        const sentObj = this.sentences[sentenceIndex];
+        const rawText = sentObj?.clean || sentObj?.text || sentObj?.raw || sentObj;
+        const cleanText = this.sanitizeText(typeof rawText === 'string' ? rawText : '');
+        if (!cleanText || !/[\p{L}\p{N}]/u.test(cleanText)) {
+            return Promise.resolve(null);
+        }
+
+        const controller = new AbortController();
+        let timedOut = false;
+        const timeoutId = setTimeout(() => {
+            timedOut = true;
+            try { controller.abort(); } catch (e) {}
+        }, 15000);
+        const url = this.buildSpeakUrl(cleanText, voiceUri, pitch);
+
+        const promise = fetch(url, { signal: controller.signal })
+            .then(async (res) => {
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}`);
+                }
+                const fallbackUsed = res.headers.get('X-TTS-Fallback') === 'true';
+                const actualEngine = res.headers.get('X-TTS-Engine') || '';
+                const actualVoice = res.headers.get('X-TTS-Voice') || voiceUri;
+                const blob = await res.blob();
+                if (!blob || blob.size < 200) {
+                    throw new Error('Empty audio blob');
+                }
+                const blobUrl = URL.createObjectURL(blob);
+
+                // Nếu phiên đọc hoặc giọng đọc đã thay đổi trong lúc tải -> thu hồi ngay tránh rò rỉ RAM
+                if (token !== this.playToken || voiceUri !== this.selectedVoiceUri) {
+                    try { URL.revokeObjectURL(blobUrl); } catch (e) {}
+                    return null;
+                }
+
+                // Chỉ cache vào RAM nếu không phải audio fallback tạm thời
+                if (!fallbackUsed) {
+                    const prev = this.audioBlobCache.get(cacheKey);
+                    if (prev && prev.blobUrl && prev.blobUrl !== blobUrl) {
+                        try { URL.revokeObjectURL(prev.blobUrl); } catch (e) {}
                     }
-                })
-                .catch(() => {});
-        });
+                    this.audioBlobCache.set(cacheKey, { blobUrl, index: sentenceIndex, voiceUri });
+                }
+
+                return { blobUrl, fallbackUsed, actualEngine, actualVoice };
+            })
+            .catch((err) => {
+                if (timedOut) {
+                    throw new Error('Request timeout after 15s');
+                }
+                throw err;
+            })
+            .finally(() => {
+                clearTimeout(timeoutId);
+                const entry = this.inFlightFetches.get(cacheKey);
+                if (entry && entry.controller === controller) {
+                    this.inFlightFetches.delete(cacheKey);
+                }
+            });
+
+        this.inFlightFetches.set(cacheKey, { promise, controller, index: sentenceIndex, isPrefetch, token });
+        return promise;
+    },
+
+    // Cửa sổ tải trước thông minh: tải song song 2 câu (tốc độ thường) hoặc 3 câu (tốc độ >= 2.0x)
+    prefetchWindow(currentIndex, token) {
+        if (this.isLocalVoice(this.selectedVoiceUri)) return;
+        if (!this.sentences || !this.sentences.length) return;
+        if (token !== this.playToken) return;
+
+        const voiceUri = this.selectedVoiceUri;
+        const pitch = this.getCurrentPitch();
+        const rate = this.getCurrentRate();
+        const lookAhead = rate >= 2.0 ? 3 : 2;
+
+        for (let offset = 1; offset <= lookAhead; offset++) {
+            const targetIdx = currentIndex + offset;
+            if (targetIdx >= this.sentences.length) break;
+            const key = this.buildBlobCacheKey(targetIdx, voiceUri, pitch);
+            if (this.audioBlobCache.has(key) || this.inFlightFetches.has(key)) continue;
+
+            this.fetchSentenceAudio(targetIdx, voiceUri, pitch, token, true).catch(() => {});
+        }
+    },
+
+    // Alias tương thích ngược
+    prefetchNextSentence(currentIndex, token) {
+        this.prefetchWindow(currentIndex, token);
+    },
+
+    prefetchNextSentences(currentIndex, token) {
+        this.prefetchWindow(currentIndex, token);
+    },
+
+    abortAllFetches() {
+        if (this.currentFetchController) {
+            try { this.currentFetchController.abort(); } catch (e) {}
+            this.currentFetchController = null;
+        }
+        if (this.inFlightFetches) {
+            for (const entry of this.inFlightFetches.values()) {
+                try { entry.controller.abort(); } catch (e) {}
+            }
+            this.inFlightFetches.clear();
+        }
+        this._prefetchingIndex = null;
+    },
+
+    abortPrefetchFetchesOnly() {
+        if (!this.inFlightFetches) return;
+        for (const [key, entry] of this.inFlightFetches.entries()) {
+            if (entry.isPrefetch) {
+                try { entry.controller.abort(); } catch (e) {}
+                this.inFlightFetches.delete(key);
+            }
+        }
+    },
+
+    stopAudioElementSilently() {
+        if (!this.audioPlayer) return;
+        this.audioPlayer.onended = null;
+        this.audioPlayer.onplaying = null;
+        this.audioPlayer.onerror = null;
+        this.audioPlayer.onloadedmetadata = null;
+        try { this.audioPlayer.pause(); } catch (e) {}
+        try { this.audioPlayer.currentTime = 0; } catch (e) {}
+        try { this.audioPlayer.removeAttribute('src'); } catch (e) {}
     },
 
     clearAudioBlobCache() {
         if (this.audioBlobCache) {
-            for (const url of this.audioBlobCache.values()) {
-                try { URL.revokeObjectURL(url); } catch(e) {}
+            for (const entry of this.audioBlobCache.values()) {
+                const url = typeof entry === 'string' ? entry : entry?.blobUrl;
+                if (url) {
+                    try { URL.revokeObjectURL(url); } catch (e) {}
+                }
             }
             this.audioBlobCache.clear();
         }
         if (this.nextAudioCache && this.nextAudioCache.blobUrl) {
-            try { URL.revokeObjectURL(this.nextAudioCache.blobUrl); } catch(e) {}
+            try { URL.revokeObjectURL(this.nextAudioCache.blobUrl); } catch (e) {}
             this.nextAudioCache = { index: -1, blobUrl: null };
         }
     },
 
     cleanOldAudioBlobs(currentIndex) {
         if (!this.audioBlobCache) return;
-        for (const [idx, url] of this.audioBlobCache.entries()) {
-            if (idx < currentIndex - 1 || idx > currentIndex + 5) {
-                try { URL.revokeObjectURL(url); } catch(e) {}
-                this.audioBlobCache.delete(idx);
+        for (const [key, entry] of this.audioBlobCache.entries()) {
+            const idx = typeof entry === 'object' ? entry.index : key;
+            const url = typeof entry === 'string' ? entry : entry?.blobUrl;
+            const wrongVoice = typeof entry === 'object' && entry.voiceUri && entry.voiceUri !== this.selectedVoiceUri;
+            if (wrongVoice || idx < currentIndex - 1 || idx > currentIndex + 5) {
+                if (url) {
+                    try { URL.revokeObjectURL(url); } catch (e) {}
+                }
+                this.audioBlobCache.delete(key);
             }
         }
     },
 
     togglePlayPause() {
-        if (this.status === 'PLAYING') {
+        this.stopPreview();
+        if (this.status === 'PLAYING' || (this.status === 'LOADING' && !this.isTurningPage)) {
             this.pause();
         } else if (this.status === 'PAUSED') {
             this.resume();
@@ -338,15 +969,29 @@ const TTSEngine = {
         }
     },
 
+    abortOutOfWindowFetches(currentIndex) {
+        if (!this.inFlightFetches) return;
+        for (const [key, entry] of this.inFlightFetches.entries()) {
+            if (entry.index < currentIndex || entry.index > currentIndex + 3) {
+                try { entry.controller.abort(); } catch (e) {}
+                this.inFlightFetches.delete(key);
+            }
+        }
+    },
+
     /** Jump to previous sentence */
     prevParagraph() {
         if (this.sentences.length === 0) return;
-        this.currentIndex = Math.max(0, this.currentIndex - 2);
+        this.currentIndex = Math.max(0, this.currentIndex - 1);
+        this.abortOutOfWindowFetches(this.currentIndex);
         this.cleanOldAudioBlobs(this.currentIndex);
-        if (this.status === 'PLAYING') {
-            if (this.audioPlayer) { this.audioPlayer.pause(); this.audioPlayer.removeAttribute('src'); }
-            if (this.synth) this.synth.cancel();
+        if (this.status === 'PLAYING' || this.status === 'LOADING') {
+            this.stopAudioElementSilently();
+            if (this.synth) {
+                try { this.synth.cancel(); } catch (e) {}
+            }
             this.playToken++;
+            this.setStatus('PLAYING');
             this.speakSentenceQueue();
         }
     },
@@ -355,11 +1000,15 @@ const TTSEngine = {
     nextParagraph() {
         if (this.sentences.length === 0) return;
         this.currentIndex = Math.min(this.sentences.length - 1, this.currentIndex + 1);
+        this.abortOutOfWindowFetches(this.currentIndex);
         this.cleanOldAudioBlobs(this.currentIndex);
-        if (this.status === 'PLAYING') {
-            if (this.audioPlayer) { this.audioPlayer.pause(); this.audioPlayer.removeAttribute('src'); }
-            if (this.synth) this.synth.cancel();
+        if (this.status === 'PLAYING' || this.status === 'LOADING') {
+            this.stopAudioElementSilently();
+            if (this.synth) {
+                try { this.synth.cancel(); } catch (e) {}
+            }
             this.playToken++;
+            this.setStatus('PLAYING');
             this.speakSentenceQueue();
         }
     },
@@ -428,8 +1077,105 @@ const TTSEngine = {
         }, interval);
     },
 
-    start(startFragment = null) {
-        this.stop();
+    getCurrentChapterKey() {
+        try {
+            if (window.Reader) {
+                const bookKey = Reader.bookId || Reader.book?.id || 'nobook';
+                const title = Reader.currentChapterTitle 
+                    || document.getElementById('dreader-current-chapter-badge')?.textContent?.trim() 
+                    || '';
+                const tocActive = document.querySelector('.toc-item.active, #tocList .active');
+                const tocHref = tocActive?.dataset?.href || '';
+                const spineHref = Reader.currentHref || Reader.rendition?.currentLocation()?.start?.href || '';
+                return `book:${bookKey}::${spineHref}::${tocHref}::${title}`;
+            }
+        } catch (e) {}
+        return 'default';
+    },
+
+    invalidateSentenceCache() {
+        this._cachedChapterKey = null;
+        this._cachedSentences = null;
+    },
+
+    cancelPendingNavStart() {
+        if (this._navStartTimer) {
+            clearTimeout(this._navStartTimer);
+            this._navStartTimer = null;
+        }
+    },
+
+    scheduleNavStart(delayMs = 300) {
+        this.cancelPendingNavStart();
+        const timer = window.unthrottledTimeout || window.setTimeout;
+        this._navStartTimer = timer(() => {
+            this._navStartTimer = null;
+            this.invalidateSentenceCache();
+            this.start();
+        }, delayMs);
+    },
+
+    findSentenceIndexByFragment(sentences, startFragment = null, fallbackParagraph = null) {
+        if (!Array.isArray(sentences) || sentences.length === 0) return -1;
+
+        const tryCandidates = (rawText, lengths) => {
+            if (!rawText) return -1;
+            const cleaned = this.sanitizeText(rawText).replace(/\s+/g, ' ').trim();
+            if (!cleaned) return -1;
+            const lowerCleaned = cleaned.toLowerCase();
+            const candidates = [];
+
+            const addCand = (c) => {
+                const trimmed = (c || '').trim().toLowerCase();
+                if (trimmed.length >= 6 && !candidates.includes(trimmed)) {
+                    candidates.push(trimmed);
+                }
+            };
+
+            lengths.forEach(len => addCand(lowerCleaned.substring(0, len)));
+
+            const clauses = lowerCleaned.split(/[.!?\n…;]+/).map(s => s.trim()).filter(Boolean);
+            if (clauses.length > 0) addCand(clauses[0].substring(0, 22));
+            if (clauses.length > 1) addCand(clauses[1].substring(0, 22));
+
+            for (const cand of candidates) {
+                const idx = sentences.findIndex(s => (s.clean || '').toLowerCase().includes(cand));
+                if (idx !== -1) return idx;
+            }
+            return -1;
+        };
+
+        const fragIdx = tryCandidates(startFragment, [22, 12]);
+        if (fragIdx !== -1) return fragIdx;
+
+        if (fallbackParagraph) {
+            const paraIdx = tryCandidates(fallbackParagraph, [24, 14]);
+            if (paraIdx !== -1) return paraIdx;
+        }
+
+        return -1;
+    },
+
+    start(startFragment = null, fallbackParagraph = null) {
+        this.cancelPendingNavStart();
+        this.stopPreview();
+        const curBookId = window.Reader?.bookId || window.Reader?.book?.id || null;
+        if (this.currentBookId && curBookId && this.currentBookId !== curBookId) {
+            this.hardReset();
+        }
+        this.currentBookId = curBookId;
+
+        if (this.voiceSwitchTimer) {
+            clearTimeout(this.voiceSwitchTimer);
+            this.voiceSwitchTimer = null;
+        }
+        this.abortAllFetches();
+        this.stopAudioElementSilently();
+        if (this.synth) {
+            try { this.synth.cancel(); } catch (e) {}
+        }
+
+        this.playToken = (this.playToken || 0) + 1;
         const startToken = this.playToken;
         this.setStatus('LOADING');
 
@@ -438,48 +1184,81 @@ const TTSEngine = {
             this.startTimeout = null;
         }
 
-        this.startTimeout = setTimeout(() => {
-            this.startTimeout = null;
-            if (this.playToken !== startToken) return;
-
+        const buildSentencesFromLiveDom = (chapterKey) => {
             const pageText = this.extractCurrentPageText();
             if (!pageText || pageText.trim() === '') {
-                this.setStatus('IDLE');
-                this.updateStatusText('Không tìm thấy văn bản trên trang');
-                return;
+                return { ok: false, reason: 'Không tìm thấy văn bản trên trang' };
             }
-
             const rawSentences = this.chunkTextIntoSentences(pageText);
             if (rawSentences.length === 0) {
-                this.setStatus('IDLE');
-                this.updateStatusText('Không có câu hợp lệ để đọc');
-                return;
+                return { ok: false, reason: 'Không có câu hợp lệ để đọc' };
             }
-
             this.sentences = rawSentences.map((s, idx) => ({
                 id: idx,
                 raw: s,
                 clean: this.sanitizeText(s)
             })).filter(s => /[\p{L}\p{N}]/u.test(s.clean));
 
-            this.lastHighlightNode = null;
-            
-            if (startFragment) {
-                const cleanFrag = this.sanitizeText(startFragment).substring(0, 20);
-                const foundIdx = this.sentences.findIndex(s => s.clean.includes(cleanFrag));
-                this.currentIndex = foundIdx !== -1 ? foundIdx : this.getVisibleSentenceIndex();
+            this._cachedChapterKey = chapterKey;
+            this._cachedSentences = this.sentences;
+            return { ok: true };
+        };
+
+        this.startTimeout = setTimeout(() => {
+            this.startTimeout = null;
+            if (this.playToken !== startToken) return;
+
+            const chapterKey = this.getCurrentChapterKey();
+            let usedCache = false;
+
+            // Kiểm tra xem đã có bộ đệm câu của chương hiện tại chưa -> Tránh TreeWalker lại toàn bộ DOM
+            if (this._cachedChapterKey === chapterKey && this._cachedSentences && this._cachedSentences.length > 0) {
+                this.sentences = this._cachedSentences;
+                usedCache = true;
             } else {
+                this.clearAudioBlobCache();
+                const built = buildSentencesFromLiveDom(chapterKey);
+                if (!built.ok) {
+                    this.setStatus('IDLE');
+                    this.updateStatusText(built.reason);
+                    return;
+                }
+            }
+
+            this.lastHighlightNode = null;
+
+            if (startFragment || fallbackParagraph) {
+                let foundIdx = this.findSentenceIndexByFragment(this.sentences, startFragment, fallbackParagraph);
+                // Nếu không khớp trong cache (do vừa đổi chương/tách DOM), ép quét lại văn bản thực tế trong iframe
+                if (foundIdx === -1 && usedCache) {
+                    this.invalidateSentenceCache();
+                    this.clearAudioBlobCache();
+                    const rebuilt = buildSentencesFromLiveDom(chapterKey);
+                    if (rebuilt.ok) {
+                        foundIdx = this.findSentenceIndexByFragment(this.sentences, startFragment, fallbackParagraph);
+                    }
+                }
+                this.currentIndex = foundIdx !== -1 ? foundIdx : this.getVisibleSentenceIndex();
+            } else if (this._isAutoAdvancingChapter) {
+                this._isAutoAdvancingChapter = false;
+                this.currentIndex = 0;
+            } else if (typeof this.currentIndex !== 'number' || this.currentIndex < 0 || this.currentIndex >= this.sentences.length) {
                 this.currentIndex = this.getVisibleSentenceIndex();
             }
-            
+
             if (this.playToken !== startToken) return;
             this.setStatus('PLAYING');
             this.speakSentenceQueue();
-        }, 150);
+        }, 80);
     },
 
     pause() {
-        if (this.selectedVoiceUri.startsWith('local:')) {
+        this.cancelPendingNavStart();
+        if (this.voiceSwitchTimer) {
+            clearTimeout(this.voiceSwitchTimer);
+            this.voiceSwitchTimer = null;
+        }
+        if (this.isLocalVoice(this.selectedVoiceUri)) {
             if (this.synth && this.synth.speaking) {
                 this.synth.pause();
             }
@@ -492,40 +1271,57 @@ const TTSEngine = {
     },
 
     resume() {
-        if (this.selectedVoiceUri.startsWith('local:')) {
+        this.stopPreview();
+        const curBookId = window.Reader?.bookId || window.Reader?.book?.id || null;
+        if (!this.sentences || this.sentences.length === 0 || (this.currentBookId && curBookId && this.currentBookId !== curBookId)) {
+            this.start();
+            return;
+        }
+
+        if (this.isLocalVoice(this.selectedVoiceUri)) {
+            this.setStatus('PLAYING');
             if (this.synth && this.synth.paused) {
                 this.synth.resume();
             } else {
                 this.speakSentenceQueue();
             }
         } else {
-            if (this.audioPlayer && this.audioPlayer.src) {
-                this.audioPlayer.play();
+            this.setStatus('PLAYING');
+            const hasActiveSrc = this.audioPlayer && this.audioPlayer.getAttribute('src') && this.audioPlayer.src !== window.location.href;
+            if (hasActiveSrc) {
+                this.audioPlayer.playbackRate = this.getCurrentRate();
+                this.audioPlayer.volume = this.getCurrentVolume();
+                this.audioPlayer.play().catch(() => this.speakSentenceQueue());
             } else {
                 this.speakSentenceQueue();
             }
         }
 
-        this.setStatus('PLAYING');
         this.updateStatusText('Đang đọc...');
     },
 
-    stop() {
+    hardReset() {
         // Tăng playToken ngay lập tức để vô hiệu hóa MỌI callback/Promise của lần bấm trước
         this.playToken = (this.playToken || 0) + 1;
 
-        // Hủy ngay lập tức request tải audio đang treo (nếu có)
-        if (this.currentFetchController) {
-            try { this.currentFetchController.abort(); } catch (e) {}
-            this.currentFetchController = null;
-        }
+        this.cancelPendingNavStart();
+        this.stopPreview();
+        this.abortAllFetches();
 
         if (this.startTimeout) {
             clearTimeout(this.startTimeout);
             this.startTimeout = null;
         }
+        if (this.voiceSwitchTimer) {
+            clearTimeout(this.voiceSwitchTimer);
+            this.voiceSwitchTimer = null;
+        }
+        if (this.pitchChangeTimer) {
+            clearTimeout(this.pitchChangeTimer);
+            this.pitchChangeTimer = null;
+        }
 
-        // Cancel sleep timer on manual stop
+        // Cancel sleep timer on reset
         if (this.sleepTimerTimeout) {
             clearTimeout(this.sleepTimerTimeout);
             this.sleepTimerTimeout = null;
@@ -533,27 +1329,37 @@ const TTSEngine = {
         this.sleepAfterChapter = false;
 
         this.clearAudioBlobCache();
-
-        if (this.audioPlayer) {
-            this.audioPlayer.onended = null;
-            this.audioPlayer.onerror = null;
-            this.audioPlayer.pause();
-            try { this.audioPlayer.currentTime = 0; } catch (e) {}
-            this.audioPlayer.removeAttribute('src');
-        }
+        this.stopAudioElementSilently();
 
         if ('speechSynthesis' in window) {
-            window.speechSynthesis.cancel();
+            try { window.speechSynthesis.cancel(); } catch (e) {}
         }
+
+        this.sentences = [];
+        this._cachedSentences = null;
+        this._cachedChapterKey = null;
+        this.currentBookId = null;
 
         this.isPlaying = false;
         this.isPaused = false;
         this.currentIndex = 0;
-        this.sentences = [];
         this.isTurningPage = false;
+        this.lastHighlightNode = null;
+        this.currentHighlightSpan = null;
         this.clearHighlight();
+
+        if ('mediaSession' in navigator) {
+            try {
+                navigator.mediaSession.playbackState = 'none';
+            } catch (e) {}
+        }
+
         this.setStatus('STOPPED');
         this.updateStatusText('Sẵn sàng');
+    },
+
+    stop() {
+        this.hardReset();
     },
 
     speakSentenceQueue() {
@@ -570,8 +1376,20 @@ const TTSEngine = {
             if (Reader.settings.autoContinue !== false && !this.isTurningPage) {
                 this.isTurningPage = true;
                 this.setStatus('LOADING');
-                this.updateStatusText('Tự động chuyển trang...');
-                if (Reader.rendition) {
+                this.updateStatusText('Tự động chuyển chương tiếp theo...');
+
+                // 1. Xóa sạch cache câu và audio của chương cũ
+                this.abortAllFetches();
+                this.invalidateSentenceCache();
+                this.clearAudioBlobCache();
+                this.clearHighlight();
+                this.sentences = [];
+                this.currentIndex = 0;
+                this._isAutoAdvancingChapter = true;
+
+                const previousChapterKey = this.getCurrentChapterKey();
+
+                if (Reader.rendition && typeof Reader.nextChapter === 'function') {
                     Reader.nextChapter(true).then((success) => {
                         this.isTurningPage = false;
                         if (this.status !== 'LOADING') return;
@@ -580,8 +1398,23 @@ const TTSEngine = {
                             this.updateStatusText('Đã đọc hết truyện');
                             return;
                         }
-                        const unthrottledTimer = window.unthrottledTimeout || window.setTimeout;
-                        unthrottledTimer(() => this.start(), 300);
+
+                        // Đợi đến khi chương mới được nạp và cô lập trong iframe
+                        let checkAttempts = 0;
+                        const checkReadyAndStart = () => {
+                            checkAttempts++;
+                            const newKey = this.getCurrentChapterKey();
+                            if (newKey !== previousChapterKey || checkAttempts >= 7) {
+                                this.invalidateSentenceCache();
+                                this.start();
+                            } else {
+                                const timer = window.unthrottledTimeout || window.setTimeout;
+                                timer(checkReadyAndStart, 100);
+                            }
+                        };
+
+                        const timer = window.unthrottledTimeout || window.setTimeout;
+                        timer(checkReadyAndStart, 250);
                     }).catch(err => {
                         console.error('Error turning page', err);
                         this.stop();
@@ -611,89 +1444,139 @@ const TTSEngine = {
 
         this.updateStatusText(`Đang đọc câu ${this.currentIndex + 1}/${this.sentences.length}`);
 
-        const rateInput = document.getElementById('inputTtsRate');
-        const pitchInput = document.getElementById('inputTtsPitch');
-        const volumeInput = document.getElementById('inputTtsVolume');
-        const rate = rateInput ? parseFloat(rateInput.value) : (Reader.settings.ttsRate || 1.0);
-        const pitch = pitchInput ? parseFloat(pitchInput.value) : (Reader.settings.ttsPitch || 1.0);
-        const volume = volumeInput ? parseFloat(volumeInput.value) : (Reader.settings.ttsVolume != null ? Reader.settings.ttsVolume : 1.0);
-
+        const rate = this.getCurrentRate();
+        const pitch = this.getCurrentPitch();
+        const volume = this.getCurrentVolume();
+        const voiceUri = this.selectedVoiceUri;
         const currentPlayToken = this.playToken;
+        const sentenceIdx = this.currentIndex;
 
-        if (!this.selectedVoiceUri.startsWith('local:')) {
-            // 🌐 Engine 1: Google Tiếng Việt (Stream MP3 qua /api/tts/speak)
+        if (!this.isLocalVoice(voiceUri)) {
+            // ✨ Engine Server: Edge Neural TTS & Google TTS — ưu tiên câu hiện tại N trước để không bị prefetch chiếm kết nối
             const currentToken = currentPlayToken;
-            let audioSrc = `/api/tts/speak?text=${encodeURIComponent(cleanedText)}&lang=vi`;
-            let isFromCache = false;
+            const cacheKey = this.buildBlobCacheKey(sentenceIdx, voiceUri, pitch);
+            const hasWarmCache = this.audioBlobCache.has(cacheKey);
 
-            if (this.audioBlobCache && this.audioBlobCache.has(this.currentIndex)) {
-                audioSrc = this.audioBlobCache.get(this.currentIndex);
-                isFromCache = true;
-            } else if (this.nextAudioCache && this.nextAudioCache.index === this.currentIndex && this.nextAudioCache.blobUrl) {
-                audioSrc = this.nextAudioCache.blobUrl;
-                isFromCache = true;
+            if (!hasWarmCache) {
+                const shortName = this.getVoiceDisplayName(voiceUri).split('—')[0].trim();
+                this.updateStatusText(`Đang tải (${shortName}) câu ${sentenceIdx + 1}/${this.sentences.length}...`);
             }
 
-            this.audioPlayer.src = audioSrc;
-            this.audioPlayer.playbackRate = rate;
-            this.audioPlayer.volume = volume;
+            const mainFetchPromise = this.fetchSentenceAudio(sentenceIdx, voiceUri, pitch, currentToken, false);
 
-            this.audioPlayer.onended = () => {
-                if (this.playToken !== currentToken) return;
-                if (this.status !== 'PLAYING') return;
-                this.errorCount = 0;
-                this.cleanOldAudioBlobs(this.currentIndex);
-                this.currentIndex++;
-                this.speakSentenceQueue();
-            };
+            if (hasWarmCache) {
+                // Câu hiện tại đã sẵn sàng trong RAM -> kích hoạt tải trước N+1, N+2 ngay
+                this.prefetchWindow(sentenceIdx, currentToken);
+            } else if (sentenceIdx + 1 < this.sentences.length) {
+                // Cold start: nhường server ưu tiên câu N trước, sau 200ms mới tải trước nhẹ câu N+1
+                const timer = window.unthrottledTimeout || window.setTimeout;
+                timer(() => {
+                    if (this.playToken !== currentToken || this.status !== 'PLAYING') return;
+                    const nextKey = this.buildBlobCacheKey(sentenceIdx + 1, voiceUri, pitch);
+                    if (!this.audioBlobCache.has(nextKey) && !this.inFlightFetches.has(nextKey)) {
+                        this.fetchSentenceAudio(sentenceIdx + 1, voiceUri, pitch, currentToken, true).catch(() => {});
+                    }
+                }, 200);
+            }
 
-            this.audioPlayer.onerror = (e) => {
-                if (this.playToken !== currentToken) return;
-                console.error('Audio playback error', e);
-                this.errorCount++;
-                if (this.errorCount >= 2) {
-                    console.warn(`Lỗi tải câu ${this.currentIndex + 1} sau 2 lần thử lại, tự động lướt qua câu tiếp theo.`);
-                    this.errorCount = 0;
-                    this.cleanOldAudioBlobs(this.currentIndex);
-                    this.currentIndex++;
-                    setTimeout(() => {
-                        if (this.status === 'PLAYING' && this.playToken === currentToken) {
-                            this.speakSentenceQueue();
-                        }
-                    }, 300);
-                    return;
-                }
-
-                this.updateStatusText(`Kết nối gián đoạn, đang thử lại (${this.errorCount}/2)...`);
-                setTimeout(() => {
-                    if (this.status === 'PLAYING' && this.playToken === currentToken) {
+            mainFetchPromise
+                .then((audioData) => {
+                    if (this.playToken !== currentToken || this.status !== 'PLAYING') return;
+                    if (!audioData || !audioData.blobUrl) {
+                        this.currentIndex++;
                         this.speakSentenceQueue();
+                        return;
                     }
-                }, 1000);
-            };
 
-            const playPromise = this.audioPlayer.play();
-            if (playPromise !== undefined) {
-                playPromise.then(() => {
-                    if (this.playToken !== currentToken) return;
-                    // Tải ngầm 2 câu tiếp theo ngay lập tức để chuyển câu mượt mà
-                    this.prefetchNextSentences(this.currentIndex, currentToken);
-                }).catch(err => {
-                    if (this.playToken !== currentToken) return;
-                    if (err.name === 'AbortError') return;
-
-                    console.error('Play promise error', err);
-                    if (err.name === 'NotAllowedError') {
-                        this.stop();
-                        this.updateStatusText('Trình duyệt chặn phát âm thanh tự động. Hãy nhấn nút Đọc để tiếp tục.');
+                    if (audioData.fallbackUsed && Date.now() - this.lastFallbackNoticeAt > 60000) {
+                        this.lastFallbackNoticeAt = Date.now();
+                        if (audioData.actualEngine === 'edge-neural') {
+                            App?.showToast?.('Giọng này từ Microsoft đang tạm chập chờn, tự động chuyển sang giọng Neural dự phòng để đọc mượt.', 'info');
+                        } else {
+                            App?.showToast?.('Giọng Neural đang kết nối lại, tạm dùng Google Tiếng Việt để không gián đoạn.', 'info');
+                        }
                     }
+
+                    const blobUrl = audioData.blobUrl;
+                    const isTemporaryBlob = audioData.fallbackUsed;
+
+                    this.updateStatusText(`Đang đọc câu ${sentenceIdx + 1}/${this.sentences.length}`);
+
+                    // Gỡ handler cũ trước khi gán src mới (chống onerror giả)
+                    this.audioPlayer.onended = null;
+                    this.audioPlayer.onplaying = null;
+                    this.audioPlayer.onerror = null;
+                    this.audioPlayer.onloadedmetadata = null;
+
+                    this.audioPlayer.src = blobUrl;
+                    this.audioPlayer.playbackRate = this.getCurrentRate();
+                    this.audioPlayer.volume = this.getCurrentVolume();
+
+                    this.audioPlayer.onloadedmetadata = () => {
+                        if (this.playToken !== currentToken) return;
+                        this.audioPlayer.playbackRate = this.getCurrentRate();
+                        this.audioPlayer.volume = this.getCurrentVolume();
+                    };
+
+                    this.audioPlayer.onplaying = () => {
+                        if (this.playToken !== currentToken || this.status !== 'PLAYING') return;
+                        this.audioPlayer.playbackRate = this.getCurrentRate();
+                        this.audioPlayer.volume = this.getCurrentVolume();
+                        this.prefetchWindow(sentenceIdx, currentToken);
+                    };
+
+                    this.audioPlayer.onended = () => {
+                        if (isTemporaryBlob) {
+                            try { URL.revokeObjectURL(blobUrl); } catch (e) {}
+                        }
+                        if (this.playToken !== currentToken) return;
+                        if (this.status !== 'PLAYING') return;
+                        this.errorCount = 0;
+                        this.cleanOldAudioBlobs(sentenceIdx);
+                        this.currentIndex++;
+                        this.speakSentenceQueue();
+                    };
+
+                    this.audioPlayer.onerror = (e) => {
+                        if (isTemporaryBlob) {
+                            try { URL.revokeObjectURL(blobUrl); } catch (e) {}
+                        }
+                        if (this.playToken !== currentToken) return;
+                        if (!this.audioPlayer.getAttribute('src')) return;
+                        console.error('Audio playback error', e);
+                        // Xóa blob hỏng khỏi cache trước khi thử lại
+                        this.audioBlobCache.delete(cacheKey);
+                        this.handlePlaybackError(currentToken);
+                    };
+
+                    const playPromise = this.audioPlayer.play();
+                    if (playPromise !== undefined) {
+                        playPromise.catch(err => {
+                            if (this.playToken !== currentToken) return;
+                            if (err && err.name === 'AbortError') return;
+
+                            console.error('Play promise error', err);
+                            if (err && err.name === 'NotAllowedError') {
+                                this.stop();
+                                this.updateStatusText('Trình duyệt chặn phát âm thanh tự động. Hãy nhấn nút Đọc để tiếp tục.');
+                            } else {
+                                this.audioBlobCache.delete(cacheKey);
+                                this.handlePlaybackError(currentToken);
+                            }
+                        });
+                    }
+                })
+                .catch(err => {
+                    if (this.playToken !== currentToken || this.status !== 'PLAYING') return;
+                    if (err && err.name === 'AbortError') return;
+                    console.error('TTS fetch error:', err);
+                    this.handlePlaybackError(currentToken);
                 });
-            }
 
         } else {
-            // 💻 Engine 2: Web Speech API Local Voice (Dự phòng ngoại tuyến)
+            // 💻 Engine Local: Web Speech API (Dự phòng ngoại tuyến)
             if (!this.synth) return;
-            this.synth.cancel();
+            try { this.synth.cancel(); } catch (e) {}
 
             const utterance = new SpeechSynthesisUtterance(cleanedText);
             utterance.lang = 'vi-VN';
@@ -701,14 +1584,14 @@ const TTSEngine = {
             utterance.pitch = pitch;
             utterance.volume = volume;
 
-            const targetVoiceUri = this.selectedVoiceUri.replace('local:', '');
+            const targetVoiceUri = voiceUri.replace('local:', '');
             const localVoices = window.speechSynthesis.getVoices();
             const voice = localVoices.find(v => (v.voiceURI || v.name) === targetVoiceUri);
             if (voice) utterance.voice = voice;
 
             utterance.onstart = () => {
                 if (this.playToken !== currentPlayToken) {
-                    this.synth.cancel();
+                    try { this.synth.cancel(); } catch (e) {}
                     return;
                 }
                 if (Reader.settings.highlightEnabled !== false) {
@@ -726,27 +1609,59 @@ const TTSEngine = {
 
             utterance.onerror = (e) => {
                 if (this.playToken !== currentPlayToken) return;
+                if (e && (e.error === 'canceled' || e.error === 'interrupted')) return;
                 console.error('Speech error', e);
                 this.errorCount++;
                 if (this.errorCount >= 2) {
                     this.errorCount = 0;
                     this.currentIndex++;
-                    setTimeout(() => { if (this.status === 'PLAYING') this.speakSentenceQueue(); }, 300);
+                    setTimeout(() => {
+                        if (this.status === 'PLAYING' && this.playToken === currentPlayToken) {
+                            this.speakSentenceQueue();
+                        }
+                    }, 300);
                     return;
                 }
-                setTimeout(() => { if (this.status === 'PLAYING') this.speakSentenceQueue(); }, 500);
+                setTimeout(() => {
+                    if (this.status === 'PLAYING' && this.playToken === currentPlayToken) {
+                        this.speakSentenceQueue();
+                    }
+                }, 500);
             };
 
             this.synth.speak(utterance);
         }
     },
 
+    handlePlaybackError(currentToken) {
+        if (this.playToken !== currentToken || this.status !== 'PLAYING') return;
+        this.errorCount++;
+        if (this.errorCount >= 2) {
+            console.warn(`Lỗi tải câu ${this.currentIndex + 1} sau 2 lần thử lại, tự động lướt qua câu tiếp theo.`);
+            this.errorCount = 0;
+            this.cleanOldAudioBlobs(this.currentIndex);
+            this.currentIndex++;
+            setTimeout(() => {
+                if (this.status === 'PLAYING' && this.playToken === currentToken) {
+                    this.speakSentenceQueue();
+                }
+            }, 300);
+            return;
+        }
+        this.updateStatusText(`Kết nối gián đoạn, đang thử lại (${this.errorCount}/2)...`);
+        setTimeout(() => {
+            if (this.status === 'PLAYING' && this.playToken === currentToken) {
+                this.speakSentenceQueue();
+            }
+        }, 700);
+    },
+
     onPageNavigated() {
+        this.cancelPendingNavStart();
+        this.invalidateSentenceCache?.();
         if (this.status === 'PLAYING' || this.status === 'LOADING') {
             this.stop();
-            setTimeout(() => {
-                this.start();
-            }, 300);
+            this.scheduleNavStart(300);
         } else {
             this.stop();
         }
@@ -755,6 +1670,11 @@ const TTSEngine = {
     extractCurrentPageText() {
         if (!Reader.rendition) return '';
         try {
+            const activeDoc = Reader.getActiveIframeDoc?.();
+            if (activeDoc?.body) {
+                const txt = activeDoc.body.innerText || activeDoc.body.textContent || '';
+                if (txt.trim().length > 0) return txt;
+            }
             const contents = Reader.rendition.getContents();
             if (contents && contents.length > 0) {
                 for (let c of contents) {
@@ -781,47 +1701,57 @@ const TTSEngine = {
     },
 
     getVisibleSentenceIndex() {
-        if (!Reader.rendition) return 0;
+        if (!Reader.rendition || !this.sentences || this.sentences.length === 0) return 0;
         try {
-            const contents = Reader.rendition.getContents();
-            if (!contents || contents.length === 0) return 0;
-            const doc = contents[0].document;
-            const win = contents[0].window;
+            const doc = Reader.getActiveIframeDoc?.() || Reader.rendition.getContents()?.[0]?.document;
+            const win = doc?.defaultView || Reader.rendition.getContents()?.[0]?.window;
+            if (!doc || !doc.body) return 0;
             
             let scrollY = 0;
-            if (win.scrollY > 0) {
+            if (win && win.scrollY > 0) {
                 scrollY = win.scrollY;
             } else {
-                const iframe = document.querySelector('#viewer iframe');
-                if (iframe) {
-                    const rect = iframe.getBoundingClientRect();
-                    if (rect.top < 0) scrollY = -rect.top;
-                }
-            }
-
-            const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null, false);
-            let node;
-            let firstVisibleText = '';
-            
-            while (node = walker.nextNode()) {
-                const txt = node.nodeValue.trim();
-                if (txt.length > 0) {
-                    const parent = node.parentNode;
-                    if (parent && parent.nodeType === 1) {
-                        const rect = parent.getBoundingClientRect();
-                        const absoluteTop = rect.top + win.scrollY; 
-                        if (absoluteTop >= scrollY - 50) {
-                            firstVisibleText = txt;
-                            break;
-                        }
+                const scroller = document.querySelector('.epub-container') || document.getElementById('viewer');
+                if (scroller && scroller.scrollTop > 0) {
+                    scrollY = scroller.scrollTop;
+                } else {
+                    const iframe = document.querySelector('#viewer iframe, .epub-container iframe');
+                    if (iframe) {
+                        const rect = iframe.getBoundingClientRect();
+                        if (rect.top < 0) scrollY = -rect.top;
                     }
                 }
             }
 
-            if (firstVisibleText) {
-                const cleanSub = this.sanitizeText(firstVisibleText).substring(0, 20);
-                const foundIdx = this.sentences.findIndex(s => s.clean.includes(cleanSub));
-                if (foundIdx !== -1) return foundIdx;
+            // Nếu người đọc đang ở đầu trang/đầu chương (scrollY <= 50) -> Câu 0 ngay lập tức (0ms)
+            if (scrollY <= 50) return 0;
+
+            // Dùng elementFromPoint để tìm phần tử hiển thị trong tầm mắt O(1), không duyệt cây DOM
+            const viewW = win?.innerWidth || doc.documentElement?.clientWidth || 800;
+            const checkY = Math.min((win?.innerHeight || 600) * 0.3, 200);
+            const targetEl = doc.elementFromPoint(Math.floor(viewW / 2), Math.floor(checkY));
+            if (targetEl) {
+                const targetText = (targetEl.textContent || '').trim();
+                if (targetText.length > 5) {
+                    const cleanSub = this.sanitizeText(targetText).substring(0, 20);
+                    const foundIdx = this.sentences.findIndex(s => s.clean.includes(cleanSub));
+                    if (foundIdx !== -1) return foundIdx;
+                }
+            }
+
+            // Giới hạn duyệt tối đa 35 đoạn văn bản đầu tiên
+            const blocks = doc.querySelectorAll('p, h1, h2, h3, h4, div.text, div.content');
+            for (let i = 0; i < Math.min(blocks.length, 35); i++) {
+                const b = blocks[i];
+                const rect = b.getBoundingClientRect();
+                if (rect.bottom > 40) {
+                    const txt = (b.textContent || '').trim();
+                    if (txt.length > 5) {
+                        const cleanSub = this.sanitizeText(txt).substring(0, 20);
+                        const foundIdx = this.sentences.findIndex(s => s.clean.includes(cleanSub));
+                        if (foundIdx !== -1) return foundIdx;
+                    }
+                }
             }
         } catch (e) {
             console.error('Error finding visible sentence', e);
@@ -994,9 +1924,8 @@ const TTSEngine = {
         if (!Reader.rendition) return;
 
         try {
-            const contents = Reader.rendition.getContents();
-            if (!contents || contents.length === 0) return;
-            const doc = contents[0].document;
+            const doc = Reader.getActiveIframeDoc?.() || Reader.rendition.getContents()?.[0]?.document;
+            if (!doc || !doc.body) return;
 
             const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null, false);
             let node;
@@ -1031,14 +1960,29 @@ const TTSEngine = {
             if (found && node) {
                 const parent = node.parentNode;
                 if (parent && parent.nodeName !== 'SCRIPT' && parent.nodeName !== 'STYLE') {
+                    // Tách textNode chính xác: chỉ bọc đúng phần chữ của câu hiện tại, không bọc cả đoạn dài
+                    const nodeVal = node.nodeValue || '';
+                    const startIdx = nodeVal.indexOf(targetSub);
+                    let targetNode = node;
+
+                    if (startIdx >= 0) {
+                        const matchLen = Math.min(sentenceText.trim().length, nodeVal.length - startIdx);
+                        if (startIdx > 0) {
+                            targetNode = node.splitText(startIdx);
+                        }
+                        if (targetNode.nodeValue.length > matchLen) {
+                            targetNode.splitText(matchLen);
+                        }
+                    }
+
                     const span = doc.createElement('span');
                     span.className = 'tts-karaoke-highlight';
 
-                    parent.replaceChild(span, node);
-                    span.appendChild(node);
+                    parent.replaceChild(span, targetNode);
+                    span.appendChild(targetNode);
                     this.highlightElement = span;
                     this.currentHighlightSpan = span;
-                    this.lastHighlightNode = parent;
+                    this.lastHighlightNode = span;
 
                     if (Reader.settings.autoScroll !== false) {
                         this.scrollToHighlight(span);
@@ -1051,7 +1995,25 @@ const TTSEngine = {
     },
 
     clearHighlight(doc) {
-        // 1. Lấy toàn bộ document bên trong các iframe đang mở của epub.js và trang chính
+        // Ưu tiên 1: Gỡ nhanh chính xác thẻ span đang active (O(1), không duyệt toàn bộ DOM)
+        if (this.currentHighlightSpan) {
+            const span = this.currentHighlightSpan;
+            this.currentHighlightSpan = null;
+            this.highlightElement = null;
+            try {
+                const parent = span.parentNode;
+                if (parent) {
+                    while (span.firstChild) {
+                        parent.insertBefore(span.firstChild, span);
+                    }
+                    parent.removeChild(span);
+                    parent.normalize();
+                }
+            } catch (e) {}
+            return;
+        }
+
+        // Ưu tiên 2: Dọn sạch mọi thẻ còn sót lại (khi đổi chương hoặc dừng hẳn)
         const docs = [];
         if (doc && doc.querySelectorAll) {
             docs.push(doc);
@@ -1074,7 +2036,6 @@ const TTSEngine = {
         } catch (e) {}
         if (!docs.includes(document)) docs.push(document);
 
-        // 2. Mở bọc (unwrap) toàn bộ thẻ .tts-karaoke-highlight (KHÔNG gọi parent.normalize())
         docs.forEach(targetDoc => {
             try {
                 const highlightedNodes = targetDoc.querySelectorAll('.tts-karaoke-highlight');
@@ -1086,6 +2047,7 @@ const TTSEngine = {
                             parent.insertBefore(span.firstChild, span);
                         }
                         parent.removeChild(span);
+                        parent.normalize();
                     }
                 });
             } catch (e) {
@@ -1106,6 +2068,11 @@ const TTSEngine = {
         this.isPlaying = (newStatus === 'PLAYING');
         this.isPaused = (newStatus === 'PAUSED');
         this.updateUiState();
+        if (newStatus === 'PLAYING' || newStatus === 'LOADING') {
+            window.DReaderKeepAlive?.start();
+        } else {
+            window.DReaderKeepAlive?.stop();
+        }
     },
 
     updateUiState() {
@@ -1115,7 +2082,7 @@ const TTSEngine = {
         const icon = btnPlay.querySelector('i');
         if (!icon) return;
 
-        if (this.status === 'PLAYING') {
+        if (this.status === 'PLAYING' || (this.status === 'LOADING' && !this.isTurningPage)) {
             icon.className = 'ri-pause-fill';
             btnPlay.title = 'Tạm dừng (Pause)';
         } else {
@@ -1132,13 +2099,29 @@ const TTSEngine = {
     async checkTtsStatus() {
         const badge = document.getElementById('ttsEngineStatusBadge');
         if (!badge) return;
-        badge.textContent = '🌐 Google TTS: Chuẩn';
+
+        if (this.isLocalVoice(this.selectedVoiceUri)) {
+            badge.textContent = '💻 Ngoại tuyến';
+            badge.className = 'tts-engine-badge offline';
+            return;
+        }
+
+        if (this.isEdgeVoice(this.selectedVoiceUri)) {
+            const meta = this.getServerVoiceMeta(this.selectedVoiceUri);
+            badge.textContent = `✨ Neural • ${meta?.styleTag || 'Mượt mà'}`;
+            badge.className = 'tts-engine-badge neural';
+            return;
+        }
+
+        badge.textContent = '🌐 Google • Siêu nhanh';
         badge.className = 'tts-engine-badge ready';
     }
 };
 
 // Aliasing for compatibility
 const TTS = TTSEngine;
+window.TTS = TTSEngine;
+window.TTSEngine = TTSEngine;
 
 /* ==========================================================================
    AUTO-SCROLL CHO D_READER — bám theo câu đang đọc (.tts-karaoke-highlight)
@@ -1233,11 +2216,8 @@ const TTS = TTSEngine;
         }
     }
 
-    // TTSEngine.scrollToHighlight() sẽ gọi hàm này ngay khi tô câu mới
+    // TTSEngine.scrollToHighlight() sẽ gọi hàm này ngay khi tô câu mới (Event-driven, 0 CPU overhead)
     window.checkDReaderAutoScroll = checkAndScrollToHighlight;
-
-    // Lưới an toàn: quét định kỳ phòng khi span được tạo mà không đi qua scrollToHighlight
-    setInterval(checkAndScrollToHighlight, 150);
 })();
 
 /* ==========================================================================
@@ -1433,7 +2413,9 @@ const TTS = TTSEngine;
         }
     });
 
-    // 7. Vòng lặp canh gác chạy ngầm mỗi 800ms bằng Web Worker
+    // 7. Vòng lặp canh gác chạy ngầm mỗi 800ms bằng Web Worker (chỉ chạy khi TTS đang phát/tải)
+    let watchdogTimerId = null;
+
     function backgroundWatchdog() {
         patchEpubQueues();
         const engine = (typeof TTSEngine !== 'undefined' && TTSEngine) ? TTSEngine : window.TTSEngine;
@@ -1457,13 +2439,33 @@ const TTS = TTSEngine;
                     reader.rendition.manager.q.run();
                 }
             }
+
+            watchdogTimerId = unthrottledTick(backgroundWatchdog, 800);
         } else {
+            watchdogTimerId = null;
             stopSilentKeepAlive();
             updateMediaSessionState(false);
         }
-
-        unthrottledTick(backgroundWatchdog, 800);
     }
 
-    unthrottledTick(backgroundWatchdog, 800);
+    function startWatchdog() {
+        if (watchdogTimerId) return;
+        backgroundWatchdog();
+    }
+
+    function stopWatchdog() {
+        if (watchdogTimerId) {
+            if (bgWorker) {
+                workerCallbacks.delete(watchdogTimerId);
+                bgWorker.postMessage({ cmd: 'clear', id: watchdogTimerId });
+            } else {
+                clearTimeout(watchdogTimerId);
+            }
+        }
+        watchdogTimerId = null;
+        stopSilentKeepAlive();
+        updateMediaSessionState(false);
+    }
+
+    window.DReaderKeepAlive = { start: startWatchdog, stop: stopWatchdog };
 })();

@@ -53,6 +53,7 @@ const App = {
             ttsBar.classList.add('tts-hidden');
         }
 
+        document.body.classList.toggle('is-reader-view', isReader);
         document.body.style.overflow = isReader ? 'hidden' : '';
     },
 

@@ -121,21 +121,20 @@ public class FormatConverterService {
      */
     public String convertToEpubAndStore(MultipartFile file, String format) throws IOException {
         String baseTitle = extractCleanBaseTitle(file.getOriginalFilename());
-        byte[] rawBytes = file.getBytes();
 
         String targetFilename = UUID.randomUUID() + ".epub";
         Path targetPath = storageService.getBooksPath().resolve(targetFilename);
         File targetEpubFile = targetPath.toFile();
 
         log.info("[FormatConverter] Bắt đầu chuyển đổi '{}' (định dạng: {}, {} bytes) -> {}",
-                file.getOriginalFilename(), format, rawBytes.length, targetFilename);
+                file.getOriginalFilename(), format, file.getSize(), targetFilename);
 
         try {
             switch (format.toUpperCase(Locale.ROOT)) {
-                case "TXT" -> convertTxtBytesToEpub(rawBytes, baseTitle, targetEpubFile);
-                case "PDF" -> convertPdfBytesToEpub(rawBytes, baseTitle, targetEpubFile);
-                case "DOCX" -> convertDocxBytesToEpub(rawBytes, baseTitle, targetEpubFile);
-                case "MOBI", "AZW3" -> convertMobiBytesToEpub(rawBytes, baseTitle, format.toLowerCase(Locale.ROOT), targetEpubFile);
+                case "TXT" -> convertTxtBytesToEpub(file.getBytes(), baseTitle, targetEpubFile);
+                case "PDF" -> convertPdfFileToEpub(file, baseTitle, targetEpubFile);
+                case "DOCX" -> convertDocxBytesToEpub(file.getBytes(), baseTitle, targetEpubFile);
+                case "MOBI", "AZW3" -> convertMobiBytesToEpub(file.getBytes(), baseTitle, format.toLowerCase(Locale.ROOT), targetEpubFile);
                 default -> throw new IllegalArgumentException("Định dạng chưa được hỗ trợ chuyển đổi: " + format);
             }
         } catch (Exception e) {
@@ -255,94 +254,96 @@ public class FormatConverterService {
         }
     }
 
-    private void convertPdfBytesToEpub(byte[] pdfBytes, String fallbackTitle, File targetEpub) throws IOException {
+    private void convertPdfFileToEpub(MultipartFile file, String fallbackTitle, File targetEpub) throws IOException {
         EpubBuilder.BookDraft draft = new EpubBuilder.BookDraft();
         draft.setTitle(fallbackTitle);
 
-        try (PDDocument document = Loader.loadPDF(pdfBytes)) {
-            int totalPages = document.getNumberOfPages();
-            if (totalPages == 0) {
-                draft.addChapter(fallbackTitle, "<p>Tệp PDF không có trang nào.</p>");
-                EpubBuilder.buildEpub(draft, targetEpub);
-                return;
-            }
-
-            // 1. Đọc Metadata từ PDF
-            PDDocumentInformation info = document.getDocumentInformation();
-            if (info != null) {
-                if (isUsefulMetadataTitle(info.getTitle())) {
-                    draft.setTitle(info.getTitle().trim());
+        Path tempPdf = Files.createTempFile("dreader_pdf_", ".pdf");
+        try {
+            file.transferTo(tempPdf);
+            try (PDDocument document = Loader.loadPDF(tempPdf.toFile())) {
+                int totalPages = document.getNumberOfPages();
+                if (totalPages == 0) {
+                    draft.addChapter(fallbackTitle, "<p>Tệp PDF không có trang nào.</p>");
+                    EpubBuilder.buildEpub(draft, targetEpub);
+                    return;
                 }
-                if (info.getAuthor() != null && !info.getAuthor().isBlank()) {
-                    draft.setAuthor(info.getAuthor().trim());
-                }
-                if (info.getSubject() != null && !info.getSubject().isBlank()) {
-                    draft.setDescription(info.getSubject().trim());
-                }
-            }
 
-            // 2. Render trang 1 làm ảnh bìa chất lượng cao
-            try {
-                PDFRenderer renderer = new PDFRenderer(document);
-                BufferedImage coverImg = renderer.renderImageWithDPI(0, 140f, ImageType.RGB);
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                ImageIO.write(coverImg, "jpg", baos);
-                if (baos.size() > 500) {
-                    draft.setCoverBytes(baos.toByteArray());
-                    draft.setCoverExtension("jpg");
-                }
-            } catch (Exception e) {
-                log.warn("[FormatConverter] Không thể trích ảnh bìa trang 1 của PDF: {}", e.getMessage());
-            }
-
-            // 3. Trích xuất văn bản từng trang & lọc rác header/footer + nối câu bị ngắt dòng
-            PDFTextStripper stripper = new PDFTextStripper();
-            stripper.setSortByPosition(true);
-            List<List<String>> pageParagraphs = new ArrayList<>(totalPages);
-            for (int p = 1; p <= totalPages; p++) {
-                stripper.setStartPage(p);
-                stripper.setEndPage(p);
-                String rawPageText = stripper.getText(document);
-                pageParagraphs.add(reflowPdfPageText(rawPageText));
-            }
-
-            // 4. Ưu tiên 1: Chia chương theo PDDocumentOutline (Bookmark mục lục có sẵn của PDF)
-            List<PdfBookmarkEntry> outlineEntries = extractPdfBookmarks(document);
-            if (outlineEntries.size() >= 2) {
-                for (int i = 0; i < outlineEntries.size(); i++) {
-                    PdfBookmarkEntry cur = outlineEntries.get(i);
-                    int startPage = Math.max(0, Math.min(cur.pageIndex, totalPages - 1));
-                    int endPage = (i + 1 < outlineEntries.size())
-                            ? Math.max(startPage, Math.min(outlineEntries.get(i + 1).pageIndex - 1, totalPages - 1))
-                            : (totalPages - 1);
-                    // Trường hợp 2 mục lục cùng nằm trên 1 trang hoặc sát nhau
-                    if (i + 1 < outlineEntries.size() && outlineEntries.get(i + 1).pageIndex == cur.pageIndex) {
-                        endPage = startPage;
+                // 1. Đọc Metadata từ PDF
+                PDDocumentInformation info = document.getDocumentInformation();
+                if (info != null) {
+                    if (isUsefulMetadataTitle(info.getTitle())) {
+                        draft.setTitle(info.getTitle().trim());
                     }
-
-                    List<String> chapParas = new ArrayList<>();
-                    for (int p = startPage; p <= endPage; p++) {
-                        chapParas.addAll(pageParagraphs.get(p));
+                    if (info.getAuthor() != null && !info.getAuthor().isBlank()) {
+                        draft.setAuthor(info.getAuthor().trim());
                     }
-                    if (!chapParas.isEmpty()) {
-                        appendChapterWithChunkingIfHuge(draft, cur.title, chapParas);
+                    if (info.getSubject() != null && !info.getSubject().isBlank()) {
+                        draft.setDescription(info.getSubject().trim());
                     }
                 }
-            }
 
-            // 5. Ưu tiên 2: Nếu PDF không có Outline (hoặc rỗng), quét Regex tiêu đề chương / chia cụm từ
-            if (draft.getChapters().isEmpty()) {
-                List<String> allParas = new ArrayList<>();
-                for (List<String> pList : pageParagraphs) {
-                    allParas.addAll(pList);
+                // 2. Render trang 1 làm ảnh bìa chất lượng cao
+                try {
+                    PDFRenderer renderer = new PDFRenderer(document);
+                    BufferedImage coverImg = renderer.renderImageWithDPI(0, 140f, ImageType.RGB);
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    ImageIO.write(coverImg, "jpg", baos);
+                    if (baos.size() > 500) {
+                        draft.setCoverBytes(baos.toByteArray());
+                        draft.setCoverExtension("jpg");
+                    }
+                } catch (Exception e) {
+                    log.warn("[FormatConverter] Không thể trích ảnh bìa trang 1 của PDF: {}", e.getMessage());
                 }
-                if (allParas.isEmpty()) {
-                    draft.addChapter(draft.getTitle(),
-                            "<p>Tệp PDF này chỉ chứa hình ảnh scan (chưa có lớp văn bản OCR) nên không thể trích xuất chữ.</p>");
-                } else {
-                    populateChaptersFromParagraphs(draft, allParas);
+
+                // 3. Trích xuất văn bản từng trang & lọc rác header/footer + nối câu bị ngắt dòng
+                PDFTextStripper stripper = new PDFTextStripper();
+                stripper.setSortByPosition(true);
+                List<List<String>> pageParagraphs = new ArrayList<>(totalPages);
+                for (int p = 1; p <= totalPages; p++) {
+                    stripper.setStartPage(p);
+                    stripper.setEndPage(p);
+                    String rawPageText = stripper.getText(document);
+                    pageParagraphs.add(reflowPdfPageText(rawPageText));
+                }
+
+                // 4. Ưu tiên 1: Chia chương theo PDDocumentOutline (Bookmark mục lục có sẵn của PDF)
+                List<PdfBookmarkEntry> outlineEntries = extractPdfBookmarks(document);
+                if (outlineEntries.size() >= 2) {
+                    for (int i = 0; i < outlineEntries.size(); i++) {
+                        PdfBookmarkEntry cur = outlineEntries.get(i);
+                        int startPage = Math.max(0, Math.min(cur.pageIndex, totalPages - 1));
+                        int endPage = (i + 1 < outlineEntries.size())
+                                ? Math.max(startPage, Math.min(outlineEntries.get(i + 1).pageIndex - 1, totalPages - 1))
+                                : (totalPages - 1);
+
+                        List<String> chapParas = new ArrayList<>();
+                        for (int p = startPage; p <= endPage; p++) {
+                            chapParas.addAll(pageParagraphs.get(p));
+                        }
+                        if (!chapParas.isEmpty()) {
+                            appendChapterWithChunkingIfHuge(draft, cur.title, chapParas);
+                        }
+                    }
+                }
+
+                // 5. Ưu tiên 2: Nếu PDF không có Outline (hoặc rỗng), quét Regex tiêu đề chương / chia cụm từ
+                if (draft.getChapters().isEmpty()) {
+                    List<String> allParas = new ArrayList<>();
+                    for (List<String> pList : pageParagraphs) {
+                        allParas.addAll(pList);
+                    }
+                    if (allParas.isEmpty()) {
+                        draft.addChapter(draft.getTitle(),
+                                "<p>Tệp PDF này chỉ chứa hình ảnh scan (chưa có lớp văn bản OCR) nên không thể trích xuất chữ.</p>");
+                    } else {
+                        populateChaptersFromParagraphs(draft, allParas);
+                    }
                 }
             }
+        } finally {
+            Files.deleteIfExists(tempPdf);
         }
 
         EpubBuilder.buildEpub(draft, targetEpub);
@@ -359,7 +360,15 @@ public class FormatConverterService {
         }
         // Sắp xếp theo thứ tự trang và loại bỏ mục trùng trang + tiêu đề rỗng
         list.sort(Comparator.comparingInt(a -> a.pageIndex));
-        return list;
+        List<PdfBookmarkEntry> deduped = new ArrayList<>();
+        int lastPage = -1;
+        for (PdfBookmarkEntry entry : list) {
+            if (entry.pageIndex != lastPage) {
+                deduped.add(entry);
+                lastPage = entry.pageIndex;
+            }
+        }
+        return deduped;
     }
 
     private void collectOutlineItems(PDOutlineNode node, PDDocument doc, List<PdfBookmarkEntry> out, int depth) {
@@ -893,11 +902,25 @@ public class FormatConverterService {
         return size == rec.length ? rec : Arrays.copyOf(rec, Math.max(0, size));
     }
 
+    private static class DirectByteArrayOutputStream extends ByteArrayOutputStream {
+        DirectByteArrayOutputStream(int size) {
+            super(size);
+        }
+
+        byte[] rawBuf() {
+            return this.buf;
+        }
+
+        int rawCount() {
+            return this.count;
+        }
+    }
+
     /**
      * Giải nén chuẩn PalmDOC LZ77.
      */
     public static byte[] decompressPalmDocLz77(byte[] in) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(in.length * 2);
+        DirectByteArrayOutputStream out = new DirectByteArrayOutputStream(in.length * 2);
         int i = 0;
         while (i < in.length) {
             int b = in[i++] & 0xFF;
@@ -919,19 +942,11 @@ public class FormatConverterService {
                 int pair = (b << 8) | next;
                 int distance = (pair >> 3) & 0x07FF;
                 int length = (pair & 0x07) + 3;
-                byte[] currentBuf = out.toByteArray();
-                int copyPos = currentBuf.length - distance;
+                int copyPos = out.rawCount() - distance;
                 if (distance > 0 && copyPos >= 0) {
                     for (int k = 0; k < length; k++) {
-                        int srcIdx = copyPos + k;
-                        if (srcIdx < currentBuf.length) {
-                            out.write(currentBuf[srcIdx]);
-                        } else {
-                            // Trường hợp khoảng cách nhỏ hơn độ dài lặp (run-length overlap)
-                            byte[] updated = out.toByteArray();
-                            out.write(updated[srcIdx]);
-                            currentBuf = updated;
-                        }
+                        // Đọc trực tiếp từ buf với O(1), tự xử lý luôn run-length overlap
+                        out.write(out.rawBuf()[copyPos + k]);
                     }
                 }
             }

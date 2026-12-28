@@ -20,6 +20,13 @@ const Reader = {
     bookmarks: [],
     readMode: 'scrolled-doc',
     zenMode: false,
+    THEME_MAP: {
+        dark:  { bg: '#11131a', text: '#e2e8f0', heading: '#c7d2fe', highlight: 'rgba(129,140,248,0.28)', border: 'rgba(148,163,184,0.14)' },
+        light: { bg: '#f8f9fa', text: '#27272a', heading: '#1e293b', highlight: 'rgba(250,204,21,0.38)', border: 'rgba(0,0,0,0.08)' },
+        sepia: { bg: '#f4ecd8', text: '#433422', heading: '#2c1e10', highlight: 'rgba(217,119,6,0.28)', border: 'rgba(59,46,30,0.12)' },
+        mint:  { bg: '#cce8cf', text: '#1b2e1e', heading: '#0f1f12', highlight: 'rgba(132,169,83,0.35)', border: 'rgba(40,54,24,0.12)' },
+        green: { bg: '#cce8cf', text: '#1b2e1e', heading: '#0f1f12', highlight: 'rgba(132,169,83,0.35)', border: 'rgba(40,54,24,0.12)' },
+    },
     settings: {
         theme: 'dark',
         fontSize: 22,
@@ -37,6 +44,7 @@ const Reader = {
 
     init() {
         this.bindEvents();
+        this.initDisplayPopover();
         this.loadSettings();
         this.initReplaceRulesModal();
     },
@@ -45,20 +53,45 @@ const Reader = {
         // Back to library
         document.getElementById('btnBackToLibrary')?.addEventListener('click', () => {
             this.flushSaveProgress();
-            TTS.stop();
+            if (window.TTSEngine && typeof window.TTSEngine.hardReset === 'function') {
+                window.TTSEngine.hardReset();
+            } else if (typeof TTS !== 'undefined' && TTS.stop) {
+                TTS.stop();
+            }
             this.exitZenMode();
             const topBar = document.getElementById('topReadingProgress');
             if (topBar) topBar.style.width = '0%';
             const badgeEl = document.getElementById('currentChapterBadge');
             if (badgeEl) badgeEl.style.display = 'none';
+            const dreaderBadge = document.getElementById('dreader-current-chapter-badge');
+            if (dreaderBadge) dreaderBadge.style.display = 'none';
+
+            // Hủy triệt để rendition và bookData cũ tránh xung đột sách
+            try {
+                if (this.rendition) {
+                    this.rendition.destroy();
+                    this.rendition = null;
+                }
+                if (this.bookData) {
+                    this.bookData.destroy();
+                    this.bookData = null;
+                }
+            } catch (e) {
+                console.warn('Lỗi dọn dẹp rendition/bookData:', e);
+            }
+            this.book = null;
+            this.bookId = null;
+            const viewer = document.getElementById('viewer');
+            if (viewer) viewer.innerHTML = '';
+
             App.switchView('libraryView');
             Library.loadBooks();
         });
 
         // Flush progress on hide/unload
-        window.addEventListener('pagehide', () => this.flushSaveProgress());
+        window.addEventListener('pagehide', () => this.flushSaveProgress(true));
         document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'hidden') this.flushSaveProgress();
+            if (document.visibilityState === 'hidden') this.flushSaveProgress(true);
         });
 
         // TOC sidebar toggle
@@ -124,6 +157,7 @@ const Reader = {
         // Read mode (scrolled-doc / paginated)
         document.getElementById('selectReadMode')?.addEventListener('change', (e) => {
             this.readMode = e.target.value;
+            this.syncDisplayPopoverState();
             this.saveSettings();
             if (this.bookId) this.rebuildRendition();
         });
@@ -141,7 +175,8 @@ const Reader = {
         // Bookmark
         document.getElementById('btnAddBookmark')?.addEventListener('click', () => this.addBookmark());
 
-        // Fullscreen
+        // Zen Mode & Fullscreen
+        document.getElementById('btnToggleZen')?.addEventListener('click', () => this.toggleZenMode());
         document.getElementById('btnFullscreen')?.addEventListener('click', () => this.toggleFullscreen());
 
         // Minimize / Expand Floating Audio Bar
@@ -225,11 +260,77 @@ const Reader = {
 
         const savedWidth = localStorage.getItem('dreader_content_width') || this.settings.contentWidth || 'wide';
         this.setContentWidth(savedWidth);
+        this.syncDisplayPopoverState();
 
         const savedAudioMin = localStorage.getItem('dreader_audio_minimized') === 'true';
         if (savedAudioMin) {
             this.toggleAudioBarMinimize(true);
         }
+    },
+
+    initDisplayPopover() {
+        const btn = document.getElementById('btnDisplaySettings');
+        const popover = document.getElementById('displaySettingsPopover');
+        const btnClose = document.getElementById('btnCloseDisplayPopover');
+        if (!btn || !popover) return;
+
+        const closePopover = () => {
+            popover.classList.remove('active');
+            btn.classList.remove('active');
+        };
+
+        btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const willOpen = !popover.classList.contains('active');
+            popover.classList.toggle('active', willOpen);
+            btn.classList.toggle('active', willOpen);
+            if (willOpen) this.syncDisplayPopoverState();
+        });
+
+        btnClose?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            closePopover();
+        });
+
+        popover.addEventListener('click', (e) => e.stopPropagation());
+        document.addEventListener('click', (e) => {
+            if (popover.classList.contains('active') && !popover.contains(e.target) && !btn.contains(e.target)) {
+                closePopover();
+            }
+        });
+
+        const bindChoiceGroup = (selector, dataAttr, selectId) => {
+            popover.querySelectorAll(selector).forEach(choiceBtn => {
+                choiceBtn.addEventListener('click', () => {
+                    const val = choiceBtn.dataset[dataAttr];
+                    const select = document.getElementById(selectId);
+                    if (select && val) {
+                        select.value = val;
+                        select.dispatchEvent(new Event('change'));
+                    }
+                    this.syncDisplayPopoverState();
+                });
+            });
+        };
+
+        bindChoiceGroup('.theme-swatch-btn', 'theme', 'selectTheme');
+        bindChoiceGroup('.font-choice-btn', 'font', 'selectFont');
+        bindChoiceGroup('.flow-choice-btn', 'flow', 'selectReadMode');
+        bindChoiceGroup('.width-choice-btn', 'width', 'selectContentWidth');
+    },
+
+    syncDisplayPopoverState() {
+        const popover = document.getElementById('displaySettingsPopover');
+        if (!popover) return;
+        const theme = this.settings.theme || 'dark';
+        const font = this.settings.fontFamily || 'sans-serif';
+        const flow = this.readMode || 'scrolled-doc';
+        const width = this.settings.contentWidth || 'wide';
+
+        popover.querySelectorAll('.theme-swatch-btn').forEach(b => b.classList.toggle('active', b.dataset.theme === theme));
+        popover.querySelectorAll('.font-choice-btn').forEach(b => b.classList.toggle('active', b.dataset.font === font));
+        popover.querySelectorAll('.flow-choice-btn').forEach(b => b.classList.toggle('active', b.dataset.flow === flow));
+        popover.querySelectorAll('.width-choice-btn').forEach(b => b.classList.toggle('active', b.dataset.width === width));
     },
 
     getFontFamilyCss(fontType) {
@@ -249,6 +350,7 @@ const Reader = {
             viewport.style.setProperty('--reader-font-family', fontCss);
         }
         localStorage.setItem('dreader_font', this.settings.fontFamily);
+        this.syncDisplayPopoverState();
         this.applyRenditionTheme();
         if (this.rendition) {
             try {
@@ -261,11 +363,11 @@ const Reader = {
 
     getContentWidthConfig() {
         const widthConfig = {
-            standard: { viewerMax: '1000px', bodyMax: '1000px', padding: '36px 28px 140px 28px', columns: 1 },
-            wide: { viewerMax: '1350px', bodyMax: '1350px', padding: '36px 32px 140px 32px', columns: 1 },
-            extra: { viewerMax: '1600px', bodyMax: '1600px', padding: '36px 36px 140px 36px', columns: 1 },
-            full: { viewerMax: '96vw', bodyMax: '95vw', padding: '36px 32px 140px 32px', columns: 1 },
-            columns: { viewerMax: '1500px', bodyMax: '1450px', padding: '36px 36px 140px 36px', columns: 2 }
+            standard: { viewerMax: '820px', bodyMax: '820px', padding: '44px clamp(24px, 4vw, 56px) 160px', columns: 1 },
+            wide: { viewerMax: '1040px', bodyMax: '1040px', padding: '44px clamp(24px, 4.5vw, 64px) 160px', columns: 1 },
+            extra: { viewerMax: '1320px', bodyMax: '1320px', padding: '44px clamp(24px, 4.5vw, 64px) 160px', columns: 1 },
+            full: { viewerMax: '96vw', bodyMax: '94vw', padding: '44px clamp(24px, 4vw, 56px) 160px', columns: 1 },
+            columns: { viewerMax: '1420px', bodyMax: '1380px', padding: '44px 48px 160px', columns: 2 }
         };
         return widthConfig[this.settings.contentWidth || 'wide'] || widthConfig.wide;
     },
@@ -282,6 +384,7 @@ const Reader = {
 
         const select = document.getElementById('selectContentWidth');
         if (select) select.value = this.settings.contentWidth;
+        this.syncDisplayPopoverState();
 
         this.applyRenditionTheme();
         if (this.rendition) {
@@ -307,6 +410,8 @@ const Reader = {
                     ttsPitch: this.settings.ttsPitch,
                     ttsVolume: this.settings.ttsVolume,
                     voiceUri: this.settings.voiceUri,
+                    voiceName: this.settings.voiceName,
+                    voiceLang: this.settings.voiceLang || 'vi-VN',
                     autoScroll: this.settings.autoScroll,
                     autoContinue: this.settings.autoContinue,
                     highlightEnabled: this.settings.highlightEnabled,
@@ -320,6 +425,26 @@ const Reader = {
     },
 
     async loadBook(bookId, autoPlayTts = false) {
+        // 1. Dọn dẹp triệt để TTS và bộ nhớ sách cũ trước khi nạp sách mới
+        if (window.TTSEngine && typeof window.TTSEngine.hardReset === 'function') {
+            window.TTSEngine.hardReset();
+        } else if (typeof TTS !== 'undefined' && TTS.stop) {
+            TTS.stop();
+        }
+
+        try {
+            if (this.rendition) {
+                this.rendition.destroy();
+                this.rendition = null;
+            }
+            if (this.bookData) {
+                this.bookData.destroy();
+                this.bookData = null;
+            }
+        } catch (e) {
+            console.warn('Lỗi giải phóng sách cũ:', e);
+        }
+
         this.bookId = bookId;
         this.sessionStartTime = Date.now();
         this.currentCfi = '';
@@ -332,6 +457,11 @@ const Reader = {
         // Show TTS bar
         const ttsBar = document.getElementById('ttsBar');
         if (ttsBar) ttsBar.classList.remove('tts-hidden');
+
+        // Làm ấm kết nối giọng đọc Neural ở nền để khi bấm Play hoặc đổi giọng phát nhanh hơn
+        if (typeof TTSEngine !== 'undefined' && TTSEngine.warmup) {
+            TTSEngine.warmup();
+        }
 
         try {
             const res = await fetch(`/api/books/${bookId}`);
@@ -402,32 +532,7 @@ const Reader = {
                 .then(() => this.updateProgressFromLocation())
                 .catch(() => { });
 
-            // Relocation event
-            this.rendition.on('relocated', (location) => {
-                this.currentCfi = location.start.cfi;
-                this.updateProgressFromLocation();
-                this.debouncedSaveProgress();
-
-                if (this.currentHref !== location.start.href) {
-                    this.currentHref = location.start.href;
-                    // Cập nhật spine index khi relocated để nextChapter() biết vị trí thật
-
-                    if (typeof location.start.index !== 'undefined' && location.start.index > 0) {
-
-                        this._lastClickedSpineIndex = location.start.index;
-
-                    }
-                    this.syncTocActiveState();
-                    if (TTSEngine.status === 'PLAYING' && !this.isTtsNavigating) {
-                        TTSEngine.onPageNavigated();
-                    }
-                } else {
-                    this.syncTocActiveState();
-                }
-            });
-
-            // Click-to-read
-            this.rendition.on('click', (e) => this.handleReaderClick(e));
+            this.bindRenditionEvents();
 
             // Setup MediaSession
             this.setupMediaSession();
@@ -515,6 +620,7 @@ const Reader = {
 
     async buildRendition(viewer) {
         const flow = this.readMode || 'scrolled-doc';
+        document.getElementById('readerView')?.setAttribute('data-read-mode', flow);
         this.rendition = this.bookData.renderTo('viewer', {
             manager: 'default',
             flow: flow,
@@ -694,34 +800,44 @@ const Reader = {
         await this.rendition.display(saveCfi || undefined);
 
         this.loadAndRenderToc();
+        this.bindRenditionEvents();
+    },
+
+    bindRenditionEvents() {
+        if (!this.rendition) return;
+
         this.rendition.on('relocated', (location) => {
             this.currentCfi = location.start.cfi;
             this.updateProgressFromLocation();
             this.debouncedSaveProgress();
+
             if (this.currentHref !== location.start.href) {
                 this.currentHref = location.start.href;
+                if (typeof location.start.index !== 'undefined' && location.start.index > 0) {
+                    this._lastClickedSpineIndex = location.start.index;
+                }
                 this.syncTocActiveState();
-                if (TTSEngine.status === 'PLAYING' && !this.isTtsNavigating) {
-                    TTSEngine.onPageNavigated();
+                if (!this._isNavigatingChapter && typeof TTSEngine !== 'undefined' && !this.isTtsNavigating) {
+                    TTSEngine.invalidateSentenceCache?.();
+                    TTSEngine.clearAudioBlobCache?.();
+                    if (TTSEngine.status === 'PLAYING' || TTSEngine.status === 'LOADING') {
+                        TTSEngine.onPageNavigated();
+                    } else if (TTSEngine.status === 'PAUSED') {
+                        TTSEngine.stop();
+                    }
                 }
             } else {
                 this.syncTocActiveState();
             }
         });
-        this.rendition.on('click', (e) => this.handleReaderClick(e));
+
+        this.rendition.on('click', (e, contents) => this.handleReaderClick(e, contents));
     },
 
     /** Inject font / theme styles into the EPUB iframe */
     injectIframeStyles(contents) {
         const theme = this.settings.theme || 'dark';
-        const themeMap = {
-            dark: { bg: '#11131a', text: '#e2e8f0', heading: '#c7d2fe', highlight: 'rgba(129,140,248,0.28)', border: 'rgba(148,163,184,0.14)' },
-            light: { bg: '#f8f9fa', text: '#27272a', heading: '#1e293b', highlight: 'rgba(250,204,21,0.38)', border: 'rgba(0,0,0,0.08)' },
-            sepia: { bg: '#f4ecd8', text: '#433422', heading: '#2c1e10', highlight: 'rgba(217,119,6,0.28)', border: 'rgba(59,46,30,0.12)' },
-            mint: { bg: '#cce8cf', text: '#1b2e1e', heading: '#0f1f12', highlight: 'rgba(132,169,83,0.35)', border: 'rgba(40,54,24,0.12)' },
-            green: { bg: '#cce8cf', text: '#1b2e1e', heading: '#0f1f12', highlight: 'rgba(132,169,83,0.35)', border: 'rgba(40,54,24,0.12)' },
-        };
-        const t = themeMap[theme] || themeMap.dark;
+        const t = this.THEME_MAP[theme] || this.THEME_MAP.dark;
         const fontFamily = this.getFontFamilyCss(this.settings.fontFamily);
         const cfg = this.getContentWidthConfig();
 
@@ -751,6 +867,12 @@ const Reader = {
             contents.document.head.appendChild(styleEl);
         }
 
+        const isPaginated = (this.readMode === 'paginated');
+        const bodyWidthRule = isPaginated ? '100%' : 'min(var(--reader-max-width), 100%)';
+        const bodyPaddingRule = isPaginated ? '28px 40px 96px 40px' : cfg.padding;
+        const scrollThumb = (theme === 'dark') ? 'rgba(148, 163, 184, 0.25)' : 'rgba(15, 23, 42, 0.22)';
+        const scrollThumbHover = (theme === 'dark') ? 'rgba(148, 163, 184, 0.45)' : 'rgba(15, 23, 42, 0.4)';
+
         styleEl.textContent = `
             :root, html, body {
                 --reader-font-family: ${fontFamily};
@@ -764,7 +886,17 @@ const Reader = {
                 --reader-heading: ${t.heading};
                 --tts-highlight-bg: ${t.highlight};
             }
-            html, body {
+            html {
+                box-sizing: border-box !important;
+                background-color: var(--reader-bg) !important;
+                color: var(--reader-text) !important;
+                width: 100% !important;
+                max-width: 100% !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                overflow-x: hidden !important;
+            }
+            body {
                 box-sizing: border-box !important;
                 background-color: var(--reader-bg) !important;
                 color: var(--reader-text) !important;
@@ -772,10 +904,9 @@ const Reader = {
                 font-size: var(--reader-font-size) !important;
                 line-height: var(--reader-line-height) !important;
                 width: 100% !important;
-                max-width: min(var(--reader-max-width), 100%) !important;
+                max-width: ${bodyWidthRule} !important;
                 margin: 0 auto !important;
-                padding: ${cfg.padding} !important;
-                padding-bottom: 140px !important;
+                padding: ${bodyPaddingRule} !important;
                 overflow-x: hidden !important;
                 word-wrap: break-word !important;
                 overflow-wrap: break-word !important;
@@ -808,10 +939,12 @@ const Reader = {
                 font-weight: 700 !important;
                 text-align: center !important;
                 text-indent: 0 !important;
-                margin-top: 2.5rem !important;
+                margin-top: 2rem !important;
                 margin-bottom: 1.5rem !important;
                 scroll-margin-top: 85px !important;
-                padding-top: 20px !important;
+                padding-top: 16px !important;
+                padding-bottom: 0.75rem !important;
+                border-bottom: 1px solid ${t.border} !important;
                 page-break-before: always !important;
                 clear: both !important;
                 column-span: all !important;
@@ -842,79 +975,33 @@ const Reader = {
                 background: transparent !important;
             }
             ::-webkit-scrollbar-thumb {
-                background: rgba(255, 255, 255, 0.2) !important;
-                border-radius: 4px !important;
+                background: ${scrollThumb} !important;
+                border-radius: 999px !important;
             }
             ::-webkit-scrollbar-thumb:hover {
-                background: rgba(255, 255, 255, 0.38) !important;
+                background: ${scrollThumbHover} !important;
             }
         `;
-
-        contents.addStylesheetRules({
-            'html, body': {
-                'box-sizing': 'border-box !important',
-                'background-color': `${t.bg} !important`,
-                'color': `${t.text} !important`,
-                'font-family': `${fontFamily} !important`,
-                'font-size': `${this.settings.fontSize || 22}px !important`,
-                'line-height': `${this.settings.lineHeight || 1.8} !important`,
-                'width': '100% !important',
-                'max-width': `${cfg.bodyMax} !important`,
-                'margin': '0 auto !important',
-                'padding': `${cfg.padding} !important`,
-            },
-            'body *:not(h1):not(h2):not(h3):not(.tts-karaoke-highlight)': {
-                'font-family': 'inherit !important',
-                'font-size': 'inherit !important',
-                'line-height': 'inherit !important',
-                'color': `${t.text} !important`,
-                'background': 'transparent !important',
-            },
-            'p': {
-                'margin-top': '0 !important',
-                'margin-bottom': '0.9em !important',
-                'text-align': 'justify !important',
-                'text-indent': '1.5em !important',
-                'letter-spacing': '0.01em !important',
-            },
-            'h1, h2, h3, .chapter-title': {
-                'font-family': `${fontFamily} !important`,
-                'font-size': `${Math.round((this.settings.fontSize || 22) * 1.35)}px !important`,
-                'line-height': '1.4 !important',
-                'color': `${t.heading} !important`,
-                'font-weight': '700 !important',
-                'text-align': 'center !important',
-                'text-indent': '0 !important',
-                'margin': '1.5em 0 1.8em 0 !important',
-                'scroll-margin-top': '85px !important',
-                'padding-top': '20px !important',
-            },
-            '.tts-karaoke-highlight': {
-                'background-color': '#facc15 !important',
-                'color': '#0f172a !important',
-                'font-weight': 'inherit !important',
-                'border-radius': '4px !important',
-                'box-shadow': '0 0 0 2px #facc15 !important',
-            }
-        });
     },
 
     applyRenditionTheme() {
         if (!this.rendition) return;
         const theme = this.settings.theme || 'dark';
-        const themeMap = {
-            dark: { bg: '#11131a', text: '#e2e8f0', heading: '#c7d2fe' },
-            light: { bg: '#f8f9fa', text: '#27272a', heading: '#1e293b' },
-            sepia: { bg: '#f4ecd8', text: '#433422', heading: '#2c1e10' },
-            mint: { bg: '#cce8cf', text: '#1b2e1e', heading: '#0f1f12' },
-            green: { bg: '#cce8cf', text: '#1b2e1e', heading: '#0f1f12' },
-        };
-        const t = themeMap[theme] || themeMap.dark;
+        const t = this.THEME_MAP[theme] || this.THEME_MAP.dark;
         const fontFamily = this.getFontFamilyCss(this.settings.fontFamily);
         const cfg = this.getContentWidthConfig();
+        const isPaginated = (this.readMode === 'paginated');
 
         this.rendition.themes.register('custom', {
-            'html, body': {
+            'html': {
+                'box-sizing': 'border-box !important',
+                'background-color': `${t.bg} !important`,
+                'color': `${t.text} !important`,
+                'width': '100% !important',
+                'max-width': '100% !important',
+                'margin': '0 !important',
+            },
+            'body': {
                 'box-sizing': 'border-box !important',
                 'background-color': `${t.bg} !important`,
                 'color': `${t.text} !important`,
@@ -922,9 +1009,9 @@ const Reader = {
                 'font-size': `${this.settings.fontSize || 22}px !important`,
                 'line-height': `${this.settings.lineHeight || 1.8} !important`,
                 'width': '100% !important',
-                'max-width': `${cfg.bodyMax} !important`,
+                'max-width': `${isPaginated ? '100%' : cfg.bodyMax} !important`,
                 'margin': '0 auto !important',
-                'padding': `${cfg.padding} !important`,
+                'padding': `${isPaginated ? '28px 40px 96px 40px' : cfg.padding} !important`,
                 'overflow-x': 'hidden !important',
                 'word-wrap': 'break-word !important',
                 'overflow-wrap': 'break-word !important',
@@ -948,6 +1035,7 @@ const Reader = {
         if (viewport) {
             viewport.setAttribute('data-theme', theme);
         }
+        this.syncDisplayPopoverState();
         this.applyRenditionTheme();
         // Re-inject iframe styles for current content
         if (this.rendition) {
@@ -1104,63 +1192,93 @@ const Reader = {
     async navigateToChapter(item, tocIndex = -1) {
         if (!item || !item.href || !this.rendition) return;
 
-        if (typeof tocIndex === 'number' && tocIndex >= 0) {
-            this._currentTocIndex = tocIndex;
-        } else if (this.tocChapters) {
-            this._currentTocIndex = this.tocChapters.findIndex(c => c.href === item.href);
-        }
+        const wasTtsActive = typeof TTSEngine !== 'undefined'
+            && (TTSEngine.status === 'PLAYING' || TTSEngine.status === 'LOADING')
+            && !this.isTtsNavigating;
 
-        this.currentChapterTitle = item.label;
-
-        // Cập nhật active highlight trong sidebar
-        const container = document.getElementById('tocList');
-        if (container) {
-            container.querySelectorAll('.toc-item').forEach(el => el.classList.remove('active'));
-            const activeEl = (this._currentTocIndex >= 0 && container.children[this._currentTocIndex])
-                ? container.children[this._currentTocIndex]
-                : container.querySelector(`[data-href="${CSS.escape(item.href)}"]`);
-            if (activeEl) {
-                activeEl.classList.add('active');
-                activeEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        // Dừng & xóa cache TTS của chương cũ ngay lập tức để không bao giờ đọc nhầm chương cũ
+        if (typeof TTSEngine !== 'undefined' && !this.isTtsNavigating) {
+            TTSEngine.cancelPendingNavStart?.();
+            TTSEngine.invalidateSentenceCache?.();
+            TTSEngine.clearAudioBlobCache?.();
+            if (TTSEngine.status !== 'IDLE' && TTSEngine.status !== 'STOPPED') {
+                TTSEngine.stop();
             }
         }
 
-        const rawHref = item.href;
-        const [filePath, hash] = rawHref.split('#');
+        this._isNavigatingChapter = true;
+        try {
+            if (typeof tocIndex === 'number' && tocIndex >= 0) {
+                this._currentTocIndex = tocIndex;
+            } else if (this.tocChapters) {
+                this._currentTocIndex = this.tocChapters.findIndex(c => c.href === item.href);
+            }
 
-        // Tìm spine item tương ứng: Ưu tiên so khớp toàn bộ đường dẫn để không nhầm 2/index_split_070 với 1/index_split_070
-        const normPath = decodeURIComponent(filePath).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
-        let spineItem = this.bookData?.spine?.spineItems?.find(si => {
-            if (!si.href) return false;
-            const siNorm = decodeURIComponent(si.href).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
-            return siNorm === normPath || ('/' + siNorm).endsWith('/' + normPath) || ('/' + normPath).endsWith('/' + siNorm);
-        });
+            this.currentChapterTitle = item.label;
 
-        if (!spineItem) {
-            const fileBase = normPath.split('/').pop();
-            spineItem = this.bookData?.spine?.spineItems?.find(si => {
+            // Cập nhật active highlight trong sidebar
+            const container = document.getElementById('tocList');
+            let activeEl = null;
+            if (container) {
+                container.querySelectorAll('.toc-item').forEach(el => el.classList.remove('active'));
+                activeEl = (this._currentTocIndex >= 0 && container.children[this._currentTocIndex])
+                    ? container.children[this._currentTocIndex]
+                    : container.querySelector(`[data-href="${CSS.escape(item.href)}"]`);
+                if (activeEl) {
+                    activeEl.classList.add('active');
+                    activeEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                }
+            }
+
+            window.onDReaderChapterNavigated?.(item.label, item.href, activeEl, this._currentTocIndex);
+
+            const rawHref = item.href;
+            const [filePath, hash] = rawHref.split('#');
+
+            // Tìm spine item tương ứng: Ưu tiên so khớp toàn bộ đường dẫn để không nhầm 2/index_split_070 với 1/index_split_070
+            const normPath = decodeURIComponent(filePath).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+            let spineItem = this.bookData?.spine?.spineItems?.find(si => {
                 if (!si.href) return false;
-                const siBase = decodeURIComponent(si.href).split('/').pop().toLowerCase();
-                return siBase === fileBase;
+                const siNorm = decodeURIComponent(si.href).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+                return siNorm === normPath || ('/' + siNorm).endsWith('/' + normPath) || ('/' + normPath).endsWith('/' + siNorm);
             });
+
+            if (!spineItem) {
+                const fileBase = normPath.split('/').pop();
+                spineItem = this.bookData?.spine?.spineItems?.find(si => {
+                    if (!si.href) return false;
+                    const siBase = decodeURIComponent(si.href).split('/').pop().toLowerCase();
+                    return siBase === fileBase;
+                });
+            }
+
+            const targetHref = spineItem ? spineItem.href : filePath;
+            this._lastClickedSpineIndex = spineItem ? spineItem.index : -1;
+            this._lastClickedHref = rawHref;
+
+            // Xác định file hiện tại trong viewport theo toàn bộ đường dẫn
+            const currentLoc = this.rendition.currentLocation();
+            const currentSpineNorm = currentLoc?.start?.href ? decodeURIComponent(currentLoc.start.href).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase() : '';
+            const targetNorm = spineItem ? decodeURIComponent(spineItem.href).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase() : normPath;
+
+            if (currentSpineNorm !== targetNorm) {
+                // Nạp section/file mới
+                await this.rendition.display(targetHref);
+                this.currentHref = this.rendition.currentLocation()?.start?.href || targetHref;
+            }
+
+            // Sau đó cuộn mượt đến đúng vị trí chương (theo hash id hoặc tiêu đề)
+            this.scrollToChapterLocation(hash || '', item.label);
+
+            if (typeof TTSEngine !== 'undefined') {
+                TTSEngine.invalidateSentenceCache?.();
+                if (wasTtsActive && !this.isTtsNavigating) {
+                    TTSEngine.scheduleNavStart?.(320);
+                }
+            }
+        } finally {
+            this._isNavigatingChapter = false;
         }
-
-        const targetHref = spineItem ? spineItem.href : filePath;
-        this._lastClickedSpineIndex = spineItem ? spineItem.index : -1;
-        this._lastClickedHref = rawHref;
-
-        // Xác định file hiện tại trong viewport theo toàn bộ đường dẫn
-        const currentLoc = this.rendition.currentLocation();
-        const currentSpineNorm = currentLoc?.start?.href ? decodeURIComponent(currentLoc.start.href).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase() : '';
-        const targetNorm = spineItem ? decodeURIComponent(spineItem.href).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase() : normPath;
-
-        if (currentSpineNorm !== targetNorm) {
-            // Nạp section/file mới
-            await this.rendition.display(targetHref);
-        }
-
-        // Sau đó cuộn mượt đến đúng vị trí chương (theo hash id hoặc tiêu đề)
-        this.scrollToChapterLocation(hash || '', item.label);
     },
 
     scrollToChapterLocation(hash, chapterTitle) {
@@ -1484,25 +1602,72 @@ const Reader = {
         }
     },
 
-    getCurrentIframeDoc() {
+    getActiveIframeDoc() {
         try {
             const contents = this.rendition?.getContents();
-            if (contents && contents.length > 0 && contents[0].document) {
-                return contents[0].document;
+            if (contents && contents.length > 0) {
+                const normalize = (p) => {
+                    if (!p) return '';
+                    try {
+                        return decodeURIComponent(p.split('#')[0]).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+                    } catch (e) {
+                        return p.split('#')[0].replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+                    }
+                };
+                const curNorm = normalize(this.currentHref);
+                const curBase = curNorm.split('/').pop();
+
+                if (curNorm) {
+                    const matched = contents.find(c => {
+                        const docText = c?.document?.body?.innerText || c?.document?.body?.textContent || '';
+                        if (!docText.trim()) return false;
+                        const sNorm = normalize(c?.section?.href || '');
+                        if (!sNorm) return false;
+                        return sNorm === curNorm
+                            || ('/' + sNorm).endsWith('/' + curNorm)
+                            || ('/' + curNorm).endsWith('/' + sNorm)
+                            || (curBase && sNorm.split('/').pop() === curBase);
+                    });
+                    if (matched && matched.document) return matched.document;
+                }
+
+                for (let i = contents.length - 1; i >= 0; i--) {
+                    const c = contents[i];
+                    const docText = c?.document?.body?.innerText || c?.document?.body?.textContent || '';
+                    if (docText.trim()) return c.document;
+                }
+            }
+        } catch (e) { }
+
+        try {
+            const iframes = document.querySelectorAll('#viewer iframe, .epub-container iframe');
+            for (let i = iframes.length - 1; i >= 0; i--) {
+                const doc = iframes[i].contentDocument || iframes[i].contentWindow?.document;
+                const docText = doc?.body?.innerText || doc?.body?.textContent || '';
+                if (docText.trim()) return doc;
             }
         } catch (e) { }
         return null;
     },
 
+    getCurrentIframeDoc() {
+        return this.getActiveIframeDoc();
+    },
+
     /** Click-to-read functionality with 220ms debounce, selection cleaning and DOM normalization */
-    handleReaderClick(e) {
+    handleReaderClick(e, contents = null) {
         try {
-            const doc = this.getCurrentIframeDoc();
+            const doc = e?.target?.ownerDocument || contents?.document || this.getActiveIframeDoc();
             if (!doc) return;
 
-            // Bỏ qua nếu người dùng đang bôi đen một đoạn văn dài để tạo Bookmark
+            // Bỏ qua nếu người dùng đang bôi đen một đoạn văn dài để tạo Bookmark (nhưng double-click luôn đọc)
             const selection = (doc.defaultView || window).getSelection();
-            if (selection && selection.toString().trim().length > 25) return;
+            if ((e.detail || 1) < 2 && selection && selection.toString().trim().length > 25) return;
+
+            // Hủy mọi lệnh tự động đọc sau khi chuyển chương đang chờ
+            if (window.TTSEngine && typeof TTSEngine.cancelPendingNavStart === 'function') {
+                TTSEngine.cancelPendingNavStart();
+            }
 
             // Chặn việc ấn đúp chuột bắn 2 lệnh start() liên tiếp cách nhau vài chục ms
             if (this.clickReadTimeout) {
@@ -1541,6 +1706,9 @@ const Reader = {
 
     handleParagraphClickToSpeak(doc, targetEl, clientX, clientY) {
         try {
+            const blockEl = targetEl?.closest?.('p, h1, h2, h3, h4, h5, h6, li, blockquote, div') || targetEl;
+            const paragraphText = (blockEl?.innerText || blockEl?.textContent || '').replace(/\s+/g, ' ').trim();
+
             let node = null, offset = 0;
             if (doc.caretPositionFromPoint) {
                 const pos = doc.caretPositionFromPoint(clientX, clientY);
@@ -1550,18 +1718,29 @@ const Reader = {
                 if (range) { node = range.startContainer; offset = range.startOffset; }
             }
 
+            let snippet = '';
             if (node?.nodeType === 3) {
-                let snippet = node.nodeValue.slice(offset);
+                const rawVal = node.nodeValue || '';
+                let sliceStart = offset;
+                if (rawVal.slice(offset).trim().length <= 2) {
+                    sliceStart = Math.max(0, offset - 25);
+                    const spaceIdx = sliceStart > 0 ? rawVal.indexOf(' ', sliceStart) : -1;
+                    if (spaceIdx > sliceStart && spaceIdx < offset) {
+                        sliceStart = spaceIdx + 1;
+                    }
+                }
+                snippet = rawVal.slice(sliceStart);
                 let sibling = node.nextSibling;
                 while (snippet.trim().length < 30 && sibling) {
                     snippet += sibling.textContent || '';
                     sibling = sibling.nextSibling;
                 }
-                snippet = snippet.trim();
-                if (snippet.length > 2) TTSEngine.start(snippet);
-            } else if (targetEl) {
-                const text = (targetEl.innerText || targetEl.textContent || '').trim();
-                if (text.length > 2) TTSEngine.start(text.substring(0, 50));
+                snippet = snippet.replace(/\s+/g, ' ').trim();
+            }
+
+            const startText = snippet.length > 2 ? snippet : paragraphText.substring(0, 60);
+            if (startText.length > 2) {
+                TTSEngine.start(startText, paragraphText);
             }
         } catch (err) {
             console.error('Click-to-speak error', err);
@@ -1595,6 +1774,15 @@ const Reader = {
                 }
             }
 
+            if (currentTocIdx < 0 && this.currentChapterTitle) {
+                const cleanCur = this.currentChapterTitle.toLowerCase().trim();
+                const curNum = (cleanCur.match(/(?:chương|hồi|chapter)\s*0*(\d+)/i) || [])[1];
+                currentTocIdx = this.tocChapters.findIndex(c => (c.label || '').toLowerCase().trim() === cleanCur);
+                if (currentTocIdx < 0 && curNum) {
+                    currentTocIdx = this.tocChapters.findIndex(c => ((c.label || '').match(/(?:chương|hồi|chapter)\s*0*(\d+)/i) || [])[1] === curNum);
+                }
+            }
+
             if (currentTocIdx > 0) {
                 const prevItem = this.tocChapters[currentTocIdx - 1];
                 return this.navigateToChapter(prevItem, currentTocIdx - 1).then(() => true);
@@ -1625,6 +1813,15 @@ const Reader = {
                 const activeLi = document.querySelector('#tocList .toc-item.active');
                 if (activeLi && activeLi.dataset.href) {
                     currentTocIdx = this.tocChapters.findIndex(c => c.href === activeLi.dataset.href);
+                }
+            }
+
+            if (currentTocIdx < 0 && this.currentChapterTitle) {
+                const cleanCur = this.currentChapterTitle.toLowerCase().trim();
+                const curNum = (cleanCur.match(/(?:chương|hồi|chapter)\s*0*(\d+)/i) || [])[1];
+                currentTocIdx = this.tocChapters.findIndex(c => (c.label || '').toLowerCase().trim() === cleanCur);
+                if (currentTocIdx < 0 && curNum) {
+                    currentTocIdx = this.tocChapters.findIndex(c => ((c.label || '').match(/(?:chương|hồi|chapter)\s*0*(\d+)/i) || [])[1] === curNum);
                 }
             }
 
@@ -1751,15 +1948,6 @@ const Reader = {
             chapterTitle,
             chapterIndex
         };
-
-        // Nếu ứng dụng đang thoát (keepalive), ưu tiên dùng sendBeacon với Blob json
-        if (isKeepalive && navigator.sendBeacon) {
-            try {
-                const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-                navigator.sendBeacon(`/api/progress/${this.bookId}`, blob);
-                return;
-            } catch (e) { }
-        }
 
         try {
             await fetch(`/api/progress/${this.bookId}`, {
@@ -1911,20 +2099,23 @@ const Reader = {
     enterZenMode() {
         this.zenMode = true;
         document.getElementById('readerToolbar')?.classList.add('zen-hidden');
+        document.getElementById('readerView')?.classList.add('zen-mode');
         const btn = document.getElementById('btnToggleZen');
         if (btn) {
-            btn.querySelector('i').className = 'ri-fullscreen-exit-line';
-            btn.title = 'Thoát Zen Mode (Z)';
+            btn.querySelector('i').className = 'ri-eye-line';
+            btn.title = 'Thoát chế độ tập trung (Z)';
         }
+        App?.showToast?.('Chế độ tập trung: nhấn Z hoặc Esc để hiện thanh công cụ', 'info');
     },
 
     exitZenMode() {
         this.zenMode = false;
         document.getElementById('readerToolbar')?.classList.remove('zen-hidden');
+        document.getElementById('readerView')?.classList.remove('zen-mode');
         const btn = document.getElementById('btnToggleZen');
         if (btn) {
-            btn.querySelector('i').className = 'ri-fullscreen-line';
-            btn.title = 'Zen Mode (Z)';
+            btn.querySelector('i').className = 'ri-eye-off-line';
+            btn.title = 'Chế độ tập trung (Z)';
         }
     },
 
@@ -1942,1017 +2133,3 @@ const Reader = {
     },
 };
 
-const varFontSans = "'Be Vietnam Pro', system-ui, -apple-system, sans-serif";
-const varFontSerif = "'Literata', 'Merriweather', Georgia, serif";
-const varFontLora = "'Lora', Georgia, serif";
-
-/* ==========================================================================
-   D_READER EPUB MASTER FIX V4 (CHỐNG NHẢY NHẦM CHƯƠNG & CHỐNG LẸM CHỮ MÉP TRÁI)
-   ========================================================================== */
-(function initDReaderEpubMasterFixV4() {
-    // 1. Bơm CSS vào trang chính để sửa dứt điểm lỗi mất chữ mép trái khi chọn "Rộng (1350px)"
-    if (!document.getElementById('dreader-outer-layout-fix')) {
-        const outerStyle = document.createElement('style');
-        outerStyle.id = 'dreader-outer-layout-fix';
-        outerStyle.textContent = `
-            .epub-container {
-                max-width: 100% !important;
-                width: 100% !important;
-                left: 0 !important;
-                margin: 0 auto !important;
-                box-sizing: border-box !important;
-                overflow-x: hidden !important;
-            }
-            .epub-view, .epub-view > iframe {
-                max-width: 100% !important;
-                width: 100% !important;
-                left: 0 !important;
-                box-sizing: border-box !important;
-            }
-        `;
-        document.head.appendChild(outerStyle);
-    }
-
-    // 2. Vá DOMParser khi file .xhtml trong EPUB bị lỗi cú pháp thẻ XML
-    const origParseFromString = DOMParser.prototype.parseFromString;
-    DOMParser.prototype.parseFromString = function (str, type) {
-        let doc = origParseFromString.call(this, str, type);
-        if ((type === 'application/xhtml+xml' || type === 'text/xml') && doc && doc.querySelector('parsererror')) {
-            return origParseFromString.call(this, str, 'text/html');
-        }
-        return doc;
-    };
-
-    let targetTocEl = null;
-    let desiredLabel = '';
-    let desiredNextLabel = '';
-    let pollTimer = null;
-    let isNavigatingToc = false;
-    let deepSearchAttemptedFor = '';
-
-    function getReaderObj() {
-        try {
-            if (typeof Reader !== 'undefined' && Reader) return Reader;
-        } catch (e) { }
-        return window.Reader || null;
-    }
-
-    function extractChapterNumber(text) {
-        if (!text) return null;
-        const m = text.match(/(?:chương|hồi|phần|chapter|tiết)\s*0*(\d+)(?![0-9])/i)
-            || text.trim().match(/^0*(\d+)[\s:.\-–—]/);
-        return m ? m[1] : null;
-    }
-
-    function normalizePath(p) {
-        if (!p || typeof p !== 'string') return '';
-        const raw = decodeURIComponent(p.split('#')[0]).replace(/\\/g, '/').trim();
-        const parts = raw.split('/');
-        const stack = [];
-        for (const part of parts) {
-            if (!part || part === '.') continue;
-            if (part === '..') stack.pop();
-            else stack.push(part);
-        }
-        return stack.join('/').toLowerCase();
-    }
-
-    // 3. Vá chuẩn xác hàm book.spine.get() và chặn onResized kéo ngược về chương cũ
-    function patchBookAndRendition() {
-        const reader = getReaderObj();
-        if (!reader || !reader.rendition) return;
-        const book = reader.bookData || reader.book;
-        const rendition = reader.rendition;
-
-        if (!book || !book.spine || !book.spine.spineItems || book.spine.spineItems.length === 0) return;
-
-        // 3.1. Chặn lỗi onResized của epub.js tự gọi display(oldCfi) làm nhảy lại Chương 67
-        if (rendition && !rendition._dreaderResizePatched) {
-            rendition._dreaderResizePatched = true;
-            const origOnResized = rendition.onResized.bind(rendition);
-            rendition.onResized = function (size, epubcfi) {
-                if (isNavigatingToc) {
-                    this.emit('resized', { width: size.width, height: size.height }, epubcfi);
-                    return;
-                }
-                return origOnResized(size, epubcfi);
-            };
-        }
-
-        // 3.2. Vá hàm book.spine.get() với so khớp ranh giới '/' nghiêm ngặt (Không bao giờ nhầm 3202 sang 67)
-        if (!book.spine._dreaderPatchedV4) {
-            book.spine._dreaderPatchedV4 = true;
-
-            book.spine.spineItems.forEach((item, idx) => {
-                item.linear = true;
-                item.prev = () => (idx > 0 ? book.spine.spineItems[idx - 1] : undefined);
-                item.next = () => (idx < book.spine.spineItems.length - 1 ? book.spine.spineItems[idx + 1] : undefined);
-            });
-
-            const origSpineGet = book.spine.get.bind(book.spine);
-            book.spine.get = function (target) {
-                if (target === undefined || target === null) return origSpineGet(target);
-
-                // Thử hàm gốc của epub.js trước
-                let res = origSpineGet(target);
-                if (res) return res;
-
-                if (typeof target === 'number') {
-                    return this.spineItems[target] || null;
-                }
-
-                if (typeof target === 'string') {
-                    const noHash = target.split('#')[0];
-                    if (noHash) {
-                        res = origSpineGet(noHash) || origSpineGet(decodeURIComponent(noHash));
-                        if (res) return res;
-                    }
-
-                    const normTarget = normalizePath(noHash);
-                    const targetFile = normTarget.split('/').pop();
-
-                    if (normTarget) {
-                        // Ưu tiên 1: Khớp chính xác đường dẫn hoặc khớp theo ranh giới thư mục '/'
-                        res = this.spineItems.find(item => {
-                            if (!item.href) return false;
-                            const normItem = normalizePath(item.href);
-                            return normItem === normTarget ||
-                                ('/' + normItem).endsWith('/' + normTarget) ||
-                                ('/' + normTarget).endsWith('/' + normItem);
-                        });
-                        if (res) return res;
-
-                        // Ưu tiên 2: Khớp chính xác 100% tên file (VD: "3202.html" === "3202.html")
-                        if (targetFile) {
-                            res = this.spineItems.find(item => {
-                                if (!item.href) return false;
-                                const itemFile = normalizePath(item.href).split('/').pop();
-                                return itemFile === targetFile;
-                            });
-                            if (res) return res;
-                        }
-                    }
-
-                    // Ưu tiên 3: Nếu mục lục EPUB bị hỏng đường dẫn, tìm theo số chương đang bấm (VD: 3202)
-                    const wantedNum = extractChapterNumber(desiredLabel);
-                    if (wantedNum) {
-                        const numRegex = new RegExp('(?:^|[^0-9])0*' + wantedNum + '(?:[^0-9]|$)');
-                        res = this.spineItems.find(item => numRegex.test(item.href || '') || numRegex.test(item.idref || ''));
-                        if (res) return res;
-                    }
-                }
-                return null;
-            };
-        }
-    }
-
-    // 4. Tìm thẻ tiêu đề chương bên trong <iframe>
-    function getHeadingBlock(el, body) {
-        if (!el || el === body) return el;
-        let curr = el;
-        while (curr.parentElement && curr.parentElement !== body) {
-            const parentText = (curr.parentElement.textContent || '').trim();
-            if (parentText.length > 0 && parentText.length < 160 && curr.parentElement.children.length <= 3) {
-                curr = curr.parentElement;
-            } else {
-                break;
-            }
-        }
-        return curr;
-    }
-
-    function findChapterHeadingInDoc(iframeDoc, labelText, afterNode = null) {
-        if (!iframeDoc || !iframeDoc.body || !labelText) return null;
-
-        const cleanLabel = labelText.replace(/\s+/g, ' ').trim();
-        const chapNum = extractChapterNumber(cleanLabel);
-        if (!chapNum) return null;
-
-        // Bắt chính xác số chương (VD: Chương 3202, Hồi 3202, 3202: ...)
-        const strictNumRegex = new RegExp(
-            '^(?:\\[[^\\]]*\\]\\s*)?(?:quyển\\s*\\d+[^\\n]*?)?(?:đệ\\s*)?(?:chương|hồi|phần|chapter|tiết)?\\s*0*' +
-            chapNum + '(?![0-9])(?:\\s*[:.\\-–—]|\\s+|$)', 'i'
-        );
-
-        const titlePart = cleanLabel.includes(':')
-            ? cleanLabel.split(':').slice(1).join(':').replace(/[.!?]+$/, '').trim().toLowerCase()
-            : '';
-
-        const candidates = iframeDoc.body.querySelectorAll('h1, h2, h3, h4, h5, h6, p, div, b, strong, span, center, a');
-        let fallbackMatch = null;
-
-        for (const el of candidates) {
-            if (el.children.length > 5) continue;
-            const rawText = (el.textContent || '').replace(/\s+/g, ' ').trim();
-            if (!rawText || rawText.length > 160) continue;
-
-            if (afterNode) {
-                if (el === afterNode || afterNode.contains(el) || el.contains(afterNode)) continue;
-                const pos = afterNode.compareDocumentPosition(el);
-                if (!(pos & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
-            }
-
-            if (strictNumRegex.test(rawText)) {
-                const block = getHeadingBlock(el, iframeDoc.body);
-                if (afterNode && (block === afterNode || afterNode.contains(block) || block.contains(afterNode))) {
-                    continue;
-                }
-                if (!titlePart || rawText.toLowerCase().includes(titlePart)) {
-                    return block;
-                }
-                if (!fallbackMatch) fallbackMatch = block;
-            }
-        }
-        return fallbackMatch;
-    }
-
-    // 5. Nếu file EPUB có mục lục trỏ sai file (bấm 3202 nhưng file mở ra lại là Chương 67),
-    //    tự động tìm đúng file chứa Chương 3202 trong book.spine.spineItems và mở ngay!
-    async function deepSearchAndDisplayCorrectSpine(wantedLabel) {
-        if (!wantedLabel || deepSearchAttemptedFor === wantedLabel) return;
-        deepSearchAttemptedFor = wantedLabel;
-
-        const reader = getReaderObj();
-        if (!reader || !reader.rendition) return;
-        const book = reader.bookData || reader.book;
-        const spineItems = book?.spine?.spineItems;
-        if (!spineItems || spineItems.length <= 1) return;
-
-        const chapNum = extractChapterNumber(wantedLabel);
-        if (!chapNum) return;
-
-        // 5.1. Tìm trong danh sách phẳng của book.navigation.toc hoặc reader.tocChapters trước
-        if (reader.tocChapters && reader.tocChapters.length > 0) {
-            const m = reader.tocChapters.find(it => extractChapterNumber(it.label) === chapNum);
-            if (m && m.href) {
-                const targetSec = book.spine.get(m.href);
-                if (targetSec) {
-                    await reader.rendition.display(targetSec.href);
-                    return;
-                }
-            }
-        }
-
-        const flatToc = [];
-        function flatten(items) {
-            if (!Array.isArray(items)) return;
-            items.forEach(it => {
-                if (it.label && it.href) flatToc.push(it);
-                if (it.subitems) flatten(it.subitems);
-            });
-        }
-        if (book.navigation?.toc) flatten(book.navigation.toc);
-
-        const cleanWanted = wantedLabel.replace(/\s+/g, ' ').trim().toLowerCase();
-        const tocMatch = flatToc.find(it => it.label.replace(/\s+/g, ' ').trim().toLowerCase() === cleanWanted) ||
-            flatToc.find(it => extractChapterNumber(it.label) === chapNum);
-
-        if (tocMatch && tocMatch.href) {
-            const targetSec = book.spine.get(tocMatch.href);
-            if (targetSec) {
-                await reader.rendition.display(targetSec.href);
-                return;
-            }
-        }
-
-        // 5.2. Quét nhanh các file xung quanh vị trí ước lượng trong spineItems
-        const num = parseInt(chapNum, 10);
-        const candidateIndices = new Set();
-
-        // Vị trí tương ứng trực tiếp (nếu mỗi chương 1 file)
-        for (let d = -5; d <= 15; d++) {
-            const idx = num - 1 + d;
-            if (idx >= 0 && idx < spineItems.length) candidateIndices.add(idx);
-        }
-        // Vị trí theo tỷ lệ (nếu EPUB gộp nhiều chương vào 1 file)
-        if (flatToc.length > 0) {
-            const tocIdx = flatToc.findIndex(it => extractChapterNumber(it.label) === chapNum);
-            if (tocIdx !== -1) {
-                const estSpineIdx = Math.floor((tocIdx / flatToc.length) * spineItems.length);
-                for (let d = -3; d <= 3; d++) {
-                    const idx = estSpineIdx + d;
-                    if (idx >= 0 && idx < spineItems.length) candidateIndices.add(idx);
-                }
-            }
-        }
-
-        const checkRegex = new RegExp('(?:chương|hồi|chapter)\\s*0*' + chapNum + '(?![0-9])', 'i');
-        for (const idx of candidateIndices) {
-            const sec = spineItems[idx];
-            if (!sec) continue;
-            try {
-                const doc = await sec.load(book.load.bind(book));
-                const text = (doc.ownerDocument || doc).body?.textContent || '';
-                if (checkRegex.test(text)) {
-                    await reader.rendition.display(sec.href);
-                    return;
-                }
-            } catch (e) { }
-        }
-    }
-
-    function injectAntiClipCss(iframeDoc) {
-        if (!iframeDoc || !iframeDoc.head || iframeDoc.getElementById('dreader-anti-clip-css')) return;
-        const style = iframeDoc.createElement('style');
-        style.id = 'dreader-anti-clip-css';
-        style.textContent = `
-            html, body {
-                max-width: 100% !important;
-                width: 100% !important;
-                margin: 0 auto !important;
-                padding-left: 40px !important;
-                padding-right: 40px !important;
-                padding-bottom: 140px !important;
-                box-sizing: border-box !important;
-                overflow-x: hidden !important;
-            }
-            h1, h2, h3, .chapter-title {
-                display: block !important;
-                margin-top: 2.5rem !important;
-                margin-bottom: 1.5rem !important;
-                scroll-margin-top: 85px !important;
-                padding-top: 20px !important;
-                page-break-before: always !important;
-                clear: both !important;
-            }
-            p {
-                text-indent: 1.5em !important;
-                line-height: 1.8 !important;
-                margin-bottom: 1rem !important;
-            }
-        `;
-        iframeDoc.head.appendChild(style);
-    }
-
-    // 6. Kiểm tra nội dung trong <iframe>: Nếu là file gộp thì cắt đúng chương, nếu sai file thì tự nhảy sang file đúng
-    function processLoadedIframe(attemptCount) {
-        const iframes = document.querySelectorAll('.epub-container iframe, #viewer iframe, iframe');
-        for (const iframeEl of iframes) {
-            let iframeDoc;
-            try {
-                iframeDoc = iframeEl.contentDocument || iframeEl.contentWindow?.document;
-            } catch (e) {
-                continue;
-            }
-            if (!iframeDoc || !iframeDoc.body || iframeDoc.body.children.length === 0) continue;
-
-            injectAntiClipCss(iframeDoc);
-
-            if (!desiredLabel || !extractChapterNumber(desiredLabel)) return true;
-
-            if (!iframeDoc._fullOriginalHtml) {
-                iframeDoc._fullOriginalHtml = iframeDoc.body.innerHTML;
-            }
-
-            if (iframeDoc._isolatedForLabel === desiredLabel) return true;
-
-            if (iframeDoc._isolatedForLabel && iframeDoc._isolatedForLabel !== desiredLabel) {
-                iframeDoc.body.innerHTML = iframeDoc._fullOriginalHtml;
-                iframeDoc._isolatedForLabel = null;
-            }
-
-            const startBlock = findChapterHeadingInDoc(iframeDoc, desiredLabel, null);
-            if (!startBlock) {
-                // Nếu sau 6 lần quét (khoảng 480ms) mà trong iframe vẫn là Chương 67 (không có Chương 3202),
-                // kích hoạt tìm kiếm trực tiếp trong Spine để ép chuyển sang đúng file của Chương 3202!
-                if (attemptCount === 6) {
-                    deepSearchAndDisplayCorrectSpine(desiredLabel);
-                }
-                return false;
-            }
-
-            // Kiểm tra xem trước hoặc sau startBlock có chương khác nằm chung file XHTML không
-            const currentChapNum = extractChapterNumber(desiredLabel);
-            let endBlock = null;
-            if (desiredNextLabel) {
-                endBlock = findChapterHeadingInDoc(iframeDoc, desiredNextLabel, startBlock);
-            }
-            if (!endBlock && currentChapNum) {
-                endBlock = findChapterHeadingInDoc(iframeDoc, `Chương ${parseInt(currentChapNum, 10) + 1}`, startBlock);
-            }
-
-            // Kiểm tra xem phía trên startBlock có văn bản của chương trước đó không
-            const rangeBefore = iframeDoc.createRange();
-            rangeBefore.setStart(iframeDoc.body, 0);
-            rangeBefore.setEndBefore(startBlock);
-            const textBefore = rangeBefore.toString().trim();
-
-            if (endBlock && iframeDoc.body.contains(endBlock)) {
-                const rangeAfter = iframeDoc.createRange();
-                rangeAfter.setStartBefore(endBlock);
-                rangeAfter.setEnd(iframeDoc.body, iframeDoc.body.childNodes.length);
-                rangeAfter.deleteContents();
-            }
-
-            if (textBefore.length > 80 && iframeDoc.body.contains(startBlock)) {
-                rangeBefore.deleteContents();
-            }
-
-            iframeDoc._isolatedForLabel = desiredLabel;
-
-            // Đưa thanh cuộn về đầu chương vừa mở
-            const scrollers = [
-                document.querySelector('.epub-container'),
-                document.getElementById('viewer'),
-                iframeDoc.scrollingElement,
-                iframeDoc.documentElement,
-                iframeDoc.body
-            ];
-            scrollers.forEach(s => { if (s) s.scrollTop = 0; });
-
-            return true;
-        }
-        return false;
-    }
-
-    function lockSingleActiveToc() {
-        const allActive = document.querySelectorAll('.toc-item.active, #tocList .active, [data-href].active');
-        if (targetTocEl && document.body.contains(targetTocEl)) {
-            allActive.forEach(el => {
-                if (el !== targetTocEl) el.classList.remove('active');
-            });
-            if (!targetTocEl.classList.contains('active')) {
-                targetTocEl.classList.add('active');
-            }
-        } else if (allActive.length > 1) {
-            allActive.forEach((el, idx) => {
-                if (idx > 0) el.classList.remove('active');
-            });
-        }
-    }
-
-    // 7. Bắt sự kiện khi người dùng bấm chọn chương trong Mục lục
-    document.addEventListener('click', (e) => {
-        const tocItem = e.target.closest('.toc-item, #tocList li, #tocList a, [data-href]');
-        if (!tocItem) return;
-
-        const inSidebar = tocItem.closest('#tocSidebar, .toc-sidebar, .sidebar, #tocList, .toc-list, aside');
-        if (!inSidebar && !tocItem.classList.contains('toc-item')) return;
-
-        patchBookAndRendition();
-
-        targetTocEl = tocItem;
-        desiredLabel = (tocItem.textContent || '').replace(/\s+/g, ' ').trim();
-        deepSearchAttemptedFor = '';
-        isNavigatingToc = true;
-
-        const allTocItems = Array.from(document.querySelectorAll('.toc-item, #tocList li, #tocList a, [data-href]'));
-        const currentIndex = allTocItems.indexOf(tocItem);
-        desiredNextLabel = (currentIndex !== -1 && currentIndex + 1 < allTocItems.length)
-            ? (allTocItems[currentIndex + 1].textContent || '').replace(/\s+/g, ' ').trim()
-            : '';
-
-        lockSingleActiveToc();
-
-        if (pollTimer) clearInterval(pollTimer);
-        let attempts = 0;
-        pollTimer = setInterval(() => {
-            attempts++;
-            lockSingleActiveToc();
-            const done = processLoadedIframe(attempts);
-            if ((done && attempts >= 4) || attempts > 35) {
-                clearInterval(pollTimer);
-                pollTimer = null;
-                setTimeout(() => { isNavigatingToc = false; }, 300);
-            }
-        }, 80);
-    }, true);
-
-    setInterval(() => {
-        patchBookAndRendition();
-        lockSingleActiveToc();
-    }, 300);
-})();
-
-
-
-/* ==========================================================================
-   D_READER: HIỂN THỊ CHƯƠNG HIỆN TẠI TRÊN THANH CÔNG CỤ & TỰ CUỘN MỤC LỤC
-   ========================================================================== */
-(function initChapterIndicatorAndTocAutoScroll() {
-    // 1. Bơm CSS cho nhãn hiển thị chương hiện tại trên thanh công cụ phía trên
-    if (!document.getElementById('dreader-chapter-indicator-style')) {
-        const style = document.createElement('style');
-        style.id = 'dreader-chapter-indicator-style';
-        style.textContent = `
-            #dreader-current-chapter-badge {
-                display: inline-flex;
-                align-items: center;
-                gap: 6px;
-                max-width: 340px;
-                padding: 4px 12px;
-                margin-left: 8px;
-                border-radius: 999px;
-                background: rgba(99, 102, 241, 0.16);
-                border: 1px solid rgba(129, 140, 248, 0.38);
-                color: #a5b4fc;
-                font-size: 13px;
-                font-weight: 600;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                cursor: pointer;
-                transition: all 0.2s ease;
-                vertical-align: middle;
-                flex-shrink: 1;
-            }
-            #dreader-current-chapter-badge:hover {
-                background: rgba(99, 102, 241, 0.28);
-                color: #ffffff;
-            }
-            #dreader-current-chapter-badge::before {
-                content: "📖";
-                font-size: 12px;
-                flex-shrink: 0;
-            }
-            @media (max-width: 1100px) {
-                #dreader-current-chapter-badge {
-                    max-width: 200px;
-                }
-            }
-            /* Hiệu ứng nháy nhẹ giúp mắt nhận ra ngay chương đang đọc khi mở Mục lục */
-            .dreader-toc-flash {
-                outline: 2px solid #818cf8 !important;
-                background-color: rgba(99, 102, 241, 0.35) !important;
-                transition: background-color 0.4s ease;
-            }
-        `;
-        document.head.appendChild(style);
-    }
-
-    let lastKnownChapterLabel = '';
-    let wasSidebarOpen = false;
-
-    function extractChapterNumber(text) {
-        if (!text) return null;
-        const m = text.match(/(?:chương|hồi|phần|chapter|tiết)\s*0*(\d+)(?![0-9])/i)
-            || text.trim().match(/^0*(\d+)[\s:.\-–—]/);
-        return m ? m[1] : null;
-    }
-
-    // 2. Tạo hoặc cập nhật nhãn tên chương ngay cạnh tên truyện trên thanh công cụ phía trên
-    function updateTopChapterBadge(chapterTitle) {
-        const cleanTitle = (chapterTitle || '').replace(/\s+/g, ' ').trim();
-        if (!cleanTitle) return;
-        lastKnownChapterLabel = cleanTitle;
-
-        let badge = document.getElementById('dreader-current-chapter-badge');
-        if (!badge) {
-            // Tìm nút "Thư viện" trên thanh công cụ để xác định đúng hàng toolbar
-            const libBtn = Array.from(document.querySelectorAll('button, a')).find(
-                el => (el.textContent || '').includes('Thư viện')
-            );
-            const toolbar = libBtn ? libBtn.closest('div, nav, header') : null;
-
-            // Tìm phần tử đang hiển thị tên truyện cạnh nút mở Mục lục (≡)
-            const titleEl = document.querySelector('#currentBookTitle, #bookTitle, #readerBookTitle, .reader-book-title, .book-title, .current-book-title')
-                || (toolbar && Array.from(toolbar.querySelectorAll('span, div, h1, h2, p')).find(el => {
-                    const t = (el.textContent || '').trim();
-                    return t.length > 2 && !t.includes('Thư viện') && !t.includes('Đã lưu') && el.children.length === 0;
-                }));
-
-            badge = document.createElement('span');
-            badge.id = 'dreader-current-chapter-badge';
-            badge.title = 'Bấm để mở Mục lục và nhảy tới chương đang đọc';
-
-            // Khi bấm vào nhãn chương trên thanh công cụ -> Mở Mục lục và cuộn tới chương này
-            badge.addEventListener('click', () => {
-                const sidebar = getTocSidebar();
-                if (sidebar && !isElementVisible(sidebar)) {
-                    const tocToggleBtn = findTocToggleButton();
-                    if (tocToggleBtn) tocToggleBtn.click();
-                }
-                setTimeout(() => scrollTocToCurrentChapter(true), 80);
-            });
-
-            if (titleEl && titleEl.parentElement) {
-                titleEl.insertAdjacentElement('afterend', badge);
-            } else if (toolbar) {
-                toolbar.appendChild(badge);
-            }
-        }
-
-        if (badge && badge.textContent !== cleanTitle) {
-            badge.textContent = cleanTitle;
-            badge.setAttribute('data-full-title', cleanTitle);
-        }
-    }
-
-    // 3. Tự động nhận diện chương đang hiển thị thực tế trong khung đọc (kể cả khi TTS tự lật chương)
-    function detectCurrentChapterFromView() {
-        // Ưu tiên 1: Lấy từ mục đang active trong danh sách Mục lục
-        const activeToc = document.querySelector('.toc-item.active, #tocList .active, [data-href].active');
-        if (activeToc && activeToc.textContent.trim()) {
-            const tocText = activeToc.textContent.replace(/\s+/g, ' ').trim();
-            if (tocText !== lastKnownChapterLabel) {
-                updateTopChapterBadge(tocText);
-            }
-        }
-
-        // Ưu tiên 2: Quét tiêu đề chương bên trong <iframe> đang hiển thị
-        const iframes = document.querySelectorAll('.epub-container iframe, #viewer iframe, iframe');
-        for (const iframeEl of iframes) {
-            let iframeDoc;
-            try {
-                iframeDoc = iframeEl.contentDocument || iframeEl.contentWindow?.document;
-            } catch (e) {
-                continue;
-            }
-            if (!iframeDoc || !iframeDoc.body) continue;
-
-            const headings = iframeDoc.querySelectorAll('h1, h2, h3, h4, .chapter-title, .title, p, div');
-            for (const h of headings) {
-                if (h.children.length > 4) continue;
-                const txt = (h.textContent || '').replace(/\s+/g, ' ').trim();
-                if (!txt || txt.length > 150) continue;
-
-                if (/^(?:\[[^\]]*\]\s*)?(?:quyển\s*\d+.*?)?(?:đệ\s*)?(?:chương|hồi|phần|chapter|tiết)\s*\d+/i.test(txt)) {
-                    if (txt !== lastKnownChapterLabel) {
-                        updateTopChapterBadge(txt);
-                        syncActiveClassInToc(txt);
-                    }
-                    return;
-                }
-            }
-        }
-    }
-
-    // 4. Đồng bộ class .active trong danh sách Mục lục theo tên/số chương đang đọc
-    function syncActiveClassInToc(chapterLabel) {
-        const tocItems = Array.from(document.querySelectorAll('.toc-item, #tocList li, #tocList a, [data-href]'));
-        if (tocItems.length === 0) return;
-
-        const cleanTarget = chapterLabel.toLowerCase().trim();
-        const targetNum = extractChapterNumber(chapterLabel);
-
-        let matchedItem = tocItems.find(el => (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase() === cleanTarget);
-        if (!matchedItem && targetNum) {
-            matchedItem = tocItems.find(el => extractChapterNumber(el.textContent || '') === targetNum);
-        }
-
-        if (matchedItem && !matchedItem.classList.contains('active')) {
-            tocItems.forEach(el => el.classList.remove('active'));
-            matchedItem.classList.add('active');
-        }
-    }
-
-    // 5. Tìm khung Sidebar Mục lục và thẻ chứa thanh cuộn của Mục lục
-    function getTocSidebar() {
-        return document.querySelector('#tocSidebar, .toc-sidebar, #sidebar, .sidebar, aside');
-    }
-
-    function findTocToggleButton() {
-        return document.querySelector('#btnToggleToc, #btnToc, #tocToggle, #toggleTocBtn, [data-action="toggle-toc"]')
-            || Array.from(document.querySelectorAll('button')).find(btn => {
-                const title = (btn.getAttribute('title') || btn.getAttribute('aria-label') || '').toLowerCase();
-                return title.includes('mục lục') || title.includes('toc');
-            });
-    }
-
-    function isElementVisible(el) {
-        if (!el) return false;
-        if (el.classList.contains('active') || el.classList.contains('open')) return true;
-        const style = window.getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) return false;
-        const rect = el.getBoundingClientRect();
-        return rect.width > 20 && rect.height > 20 && rect.right > 0;
-    }
-
-    function findScrollableParent(el) {
-        let curr = el.parentElement;
-        while (curr && curr !== document.body) {
-            const style = window.getComputedStyle(curr);
-            if (curr.scrollHeight > curr.clientHeight + 5 && ['auto', 'scroll', 'overlay'].includes(style.overflowY)) {
-                return curr;
-            }
-            curr = curr.parentElement;
-        }
-        return document.querySelector('#tocList, .toc-list, #tocPanel, .toc-panel') || el.parentElement;
-    }
-
-    // 6. Hàm cuộn thanh Mục lục đưa chương đang đọc ra chính giữa danh sách
-    function scrollTocToCurrentChapter(highlightFlash = false) {
-        if (lastKnownChapterLabel) {
-            syncActiveClassInToc(lastKnownChapterLabel);
-        }
-
-        const activeItem = document.querySelector('.toc-item.active, #tocList .active, [data-href].active');
-        if (!activeItem) return;
-
-        const scrollBox = findScrollableParent(activeItem);
-        if (!scrollBox) return;
-
-        const boxRect = scrollBox.getBoundingClientRect();
-        const itemRect = activeItem.getBoundingClientRect();
-
-        if (boxRect.height > 0) {
-            // Đưa chương đang đọc vào đúng giữa khung Mục lục
-            const targetScrollTop = scrollBox.scrollTop + (itemRect.top - boxRect.top) - (boxRect.height / 2) + (itemRect.height / 2);
-            scrollBox.scrollTop = Math.max(0, targetScrollTop);
-        } else {
-            activeItem.scrollIntoView({ block: 'center', behavior: 'auto' });
-        }
-
-        if (highlightFlash) {
-            activeItem.classList.add('dreader-toc-flash');
-            setTimeout(() => activeItem.classList.remove('dreader-toc-flash'), 1200);
-        }
-    }
-
-    // 7. Lắng nghe sự kiện bấm mở Mục lục (nút ≡ hoặc tab "Mục lục")
-    document.addEventListener('click', (e) => {
-        const clickedTocBtn = e.target.closest('#btnToggleToc, #btnToc, #tocToggle, #toggleTocBtn, button, [role="tab"]');
-        if (!clickedTocBtn) return;
-
-        const btnText = (clickedTocBtn.textContent || '').trim();
-        const btnTitle = (clickedTocBtn.getAttribute('title') || '').toLowerCase();
-        const isTocButton = clickedTocBtn.id?.toLowerCase().includes('toc')
-            || btnTitle.includes('mục lục')
-            || btnText === 'Mục lục'
-            || (clickedTocBtn.closest('div, nav, header')?.textContent?.includes('Thư viện') && clickedTocBtn.querySelector('svg, i'));
-
-        if (isTocButton) {
-            // Chạy ở 2 mốc thời gian (50ms và 220ms) để đón cả trường hợp sidebar trượt ra có animation
-            setTimeout(() => scrollTocToCurrentChapter(true), 50);
-            setTimeout(() => scrollTocToCurrentChapter(false), 220);
-        }
-    }, true);
-
-    // 8. Theo dõi trạng thái đóng/mở của Sidebar Mục lục và cập nhật tiêu đề chương định kỳ
-    setInterval(() => {
-        detectCurrentChapterFromView();
-
-        const sidebar = getTocSidebar();
-        const isOpenNow = isElementVisible(sidebar);
-        if (isOpenNow && !wasSidebarOpen) {
-            setTimeout(() => scrollTocToCurrentChapter(true), 40);
-        }
-        wasSidebarOpen = isOpenNow;
-    }, 350);
-})();
-
-
-/* ==========================================================================
-   D_READER: HIỂN THỊ CHƯƠNG HIỆN TẠI TRÊN THANH CÔNG CỤ & TỰ CUỘN MỤC LỤC
-   ========================================================================== */
-(function initChapterIndicatorAndTocAutoScroll() {
-    // 1. Bơm CSS cho nhãn hiển thị chương hiện tại trên thanh công cụ phía trên
-    if (!document.getElementById('dreader-chapter-indicator-style')) {
-        const style = document.createElement('style');
-        style.id = 'dreader-chapter-indicator-style';
-        style.textContent = `
-            #dreader-current-chapter-badge {
-                display: inline-flex;
-                align-items: center;
-                gap: 6px;
-                max-width: 340px;
-                padding: 4px 12px;
-                margin-left: 8px;
-                border-radius: 999px;
-                background: rgba(99, 102, 241, 0.16);
-                border: 1px solid rgba(129, 140, 248, 0.38);
-                color: #a5b4fc;
-                font-size: 13px;
-                font-weight: 600;
-                white-space: nowrap;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                cursor: pointer;
-                transition: all 0.2s ease;
-                vertical-align: middle;
-                flex-shrink: 1;
-            }
-            #dreader-current-chapter-badge:hover {
-                background: rgba(99, 102, 241, 0.28);
-                color: #ffffff;
-            }
-            #dreader-current-chapter-badge::before {
-                content: "📖";
-                font-size: 12px;
-                flex-shrink: 0;
-            }
-            @media (max-width: 1100px) {
-                #dreader-current-chapter-badge {
-                    max-width: 200px;
-                }
-            }
-            /* Hiệu ứng nháy nhẹ giúp mắt nhận ra ngay chương đang đọc khi mở Mục lục */
-            .dreader-toc-flash {
-                outline: 2px solid #818cf8 !important;
-                background-color: rgba(99, 102, 241, 0.35) !important;
-                transition: background-color 0.4s ease;
-            }
-        `;
-        document.head.appendChild(style);
-    }
-
-    let lastKnownChapterLabel = '';
-    let wasSidebarOpen = false;
-
-    function extractChapterNumber(text) {
-        if (!text) return null;
-        const m = text.match(/(?:chương|hồi|phần|chapter|tiết)\s*0*(\d+)(?![0-9])/i)
-            || text.trim().match(/^0*(\d+)[\s:.\-–—]/);
-        return m ? m[1] : null;
-    }
-
-    // 2. Tạo hoặc cập nhật nhãn tên chương ngay cạnh tên truyện trên thanh công cụ phía trên
-    function updateTopChapterBadge(chapterTitle) {
-        const cleanTitle = (chapterTitle || '').replace(/\s+/g, ' ').trim();
-        if (!cleanTitle) return;
-        lastKnownChapterLabel = cleanTitle;
-
-        let badge = document.getElementById('dreader-current-chapter-badge');
-        if (!badge) {
-            // Tìm nút "Thư viện" trên thanh công cụ để xác định đúng hàng toolbar
-            const libBtn = Array.from(document.querySelectorAll('button, a')).find(
-                el => (el.textContent || '').includes('Thư viện')
-            );
-            const toolbar = libBtn ? libBtn.closest('div, nav, header') : null;
-
-            // Tìm phần tử đang hiển thị tên truyện cạnh nút mở Mục lục (≡)
-            const titleEl = document.querySelector('#currentBookTitle, #bookTitle, #readerBookTitle, .reader-book-title, .book-title, .current-book-title')
-                || (toolbar && Array.from(toolbar.querySelectorAll('span, div, h1, h2, p')).find(el => {
-                    const t = (el.textContent || '').trim();
-                    return t.length > 2 && !t.includes('Thư viện') && !t.includes('Đã lưu') && el.children.length === 0;
-                }));
-
-            badge = document.createElement('span');
-            badge.id = 'dreader-current-chapter-badge';
-            badge.title = 'Bấm để mở Mục lục và nhảy tới chương đang đọc';
-
-            // Khi bấm vào nhãn chương trên thanh công cụ -> Mở Mục lục và cuộn tới chương này
-            badge.addEventListener('click', () => {
-                const sidebar = getTocSidebar();
-                if (sidebar && !isElementVisible(sidebar)) {
-                    const tocToggleBtn = findTocToggleButton();
-                    if (tocToggleBtn) tocToggleBtn.click();
-                }
-                setTimeout(() => scrollTocToCurrentChapter(true), 80);
-            });
-
-            if (titleEl && titleEl.parentElement) {
-                titleEl.insertAdjacentElement('afterend', badge);
-            } else if (toolbar) {
-                toolbar.appendChild(badge);
-            }
-        }
-
-        if (badge && badge.textContent !== cleanTitle) {
-            badge.textContent = cleanTitle;
-            badge.setAttribute('data-full-title', cleanTitle);
-        }
-    }
-
-    // 3. Tự động nhận diện chương đang hiển thị thực tế trong khung đọc (kể cả khi TTS tự lật chương)
-    function detectCurrentChapterFromView() {
-        // Ưu tiên 1: Lấy từ mục đang active trong danh sách Mục lục
-        const activeToc = document.querySelector('.toc-item.active, #tocList .active, [data-href].active');
-        if (activeToc && activeToc.textContent.trim()) {
-            const tocText = activeToc.textContent.replace(/\s+/g, ' ').trim();
-            if (tocText !== lastKnownChapterLabel) {
-                updateTopChapterBadge(tocText);
-            }
-        }
-
-        // Ưu tiên 2: Quét tiêu đề chương bên trong <iframe> đang hiển thị
-        const iframes = document.querySelectorAll('.epub-container iframe, #viewer iframe, iframe');
-        for (const iframeEl of iframes) {
-            let iframeDoc;
-            try {
-                iframeDoc = iframeEl.contentDocument || iframeEl.contentWindow?.document;
-            } catch (e) {
-                continue;
-            }
-            if (!iframeDoc || !iframeDoc.body) continue;
-
-            const headings = iframeDoc.querySelectorAll('h1, h2, h3, h4, .chapter-title, .title, p, div');
-            for (const h of headings) {
-                if (h.children.length > 4) continue;
-                const txt = (h.textContent || '').replace(/\s+/g, ' ').trim();
-                if (!txt || txt.length > 150) continue;
-
-                if (/^(?:\[[^\]]*\]\s*)?(?:quyển\s*\d+.*?)?(?:đệ\s*)?(?:chương|hồi|phần|chapter|tiết)\s*\d+/i.test(txt)) {
-                    if (txt !== lastKnownChapterLabel) {
-                        updateTopChapterBadge(txt);
-                        syncActiveClassInToc(txt);
-                    }
-                    return;
-                }
-            }
-        }
-    }
-
-    // 4. Đồng bộ class .active trong danh sách Mục lục theo tên/số chương đang đọc
-    function syncActiveClassInToc(chapterLabel) {
-        const tocItems = Array.from(document.querySelectorAll('.toc-item, #tocList li, #tocList a, [data-href]'));
-        if (tocItems.length === 0) return;
-
-        const cleanTarget = chapterLabel.toLowerCase().trim();
-        const targetNum = extractChapterNumber(chapterLabel);
-
-        let matchedItem = tocItems.find(el => (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase() === cleanTarget);
-        if (!matchedItem && targetNum) {
-            matchedItem = tocItems.find(el => extractChapterNumber(el.textContent || '') === targetNum);
-        }
-
-        if (matchedItem && !matchedItem.classList.contains('active')) {
-            tocItems.forEach(el => el.classList.remove('active'));
-            matchedItem.classList.add('active');
-        }
-    }
-
-    // 5. Tìm khung Sidebar Mục lục và thẻ chứa thanh cuộn của Mục lục
-    function getTocSidebar() {
-        return document.querySelector('#tocSidebar, .toc-sidebar, #sidebar, .sidebar, aside');
-    }
-
-    function findTocToggleButton() {
-        return document.querySelector('#btnToggleToc, #btnToc, #tocToggle, #toggleTocBtn, [data-action="toggle-toc"]')
-            || Array.from(document.querySelectorAll('button')).find(btn => {
-                const title = (btn.getAttribute('title') || btn.getAttribute('aria-label') || '').toLowerCase();
-                return title.includes('mục lục') || title.includes('toc');
-            });
-    }
-
-    function isElementVisible(el) {
-        if (!el) return false;
-        if (el.classList.contains('active') || el.classList.contains('open')) return true;
-        const style = window.getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) return false;
-        const rect = el.getBoundingClientRect();
-        return rect.width > 20 && rect.height > 20 && rect.right > 0;
-    }
-
-    function findScrollableParent(el) {
-        let curr = el.parentElement;
-        while (curr && curr !== document.body) {
-            const style = window.getComputedStyle(curr);
-            if (curr.scrollHeight > curr.clientHeight + 5 && ['auto', 'scroll', 'overlay'].includes(style.overflowY)) {
-                return curr;
-            }
-            curr = curr.parentElement;
-        }
-        return document.querySelector('#tocList, .toc-list, #tocPanel, .toc-panel') || el.parentElement;
-    }
-
-    // 6. Hàm cuộn thanh Mục lục đưa chương đang đọc ra chính giữa danh sách
-    function scrollTocToCurrentChapter(highlightFlash = false) {
-        if (lastKnownChapterLabel) {
-            syncActiveClassInToc(lastKnownChapterLabel);
-        }
-
-        const activeItem = document.querySelector('.toc-item.active, #tocList .active, [data-href].active');
-        if (!activeItem) return;
-
-        const scrollBox = findScrollableParent(activeItem);
-        if (!scrollBox) return;
-
-        const boxRect = scrollBox.getBoundingClientRect();
-        const itemRect = activeItem.getBoundingClientRect();
-
-        if (boxRect.height > 0) {
-            // Đưa chương đang đọc vào đúng giữa khung Mục lục
-            const targetScrollTop = scrollBox.scrollTop + (itemRect.top - boxRect.top) - (boxRect.height / 2) + (itemRect.height / 2);
-            scrollBox.scrollTop = Math.max(0, targetScrollTop);
-        } else {
-            activeItem.scrollIntoView({ block: 'center', behavior: 'auto' });
-        }
-
-        if (highlightFlash) {
-            activeItem.classList.add('dreader-toc-flash');
-            setTimeout(() => activeItem.classList.remove('dreader-toc-flash'), 1200);
-        }
-    }
-
-    // 7. Lắng nghe sự kiện bấm mở Mục lục (nút ≡ hoặc tab "Mục lục")
-    document.addEventListener('click', (e) => {
-        const clickedTocBtn = e.target.closest('#btnToggleToc, #btnToc, #tocToggle, #toggleTocBtn, button, [role="tab"]');
-        if (!clickedTocBtn) return;
-
-        const btnText = (clickedTocBtn.textContent || '').trim();
-        const btnTitle = (clickedTocBtn.getAttribute('title') || '').toLowerCase();
-        const isTocButton = clickedTocBtn.id?.toLowerCase().includes('toc')
-            || btnTitle.includes('mục lục')
-            || btnText === 'Mục lục'
-            || (clickedTocBtn.closest('div, nav, header')?.textContent?.includes('Thư viện') && clickedTocBtn.querySelector('svg, i'));
-
-        if (isTocButton) {
-            // Chạy ở 2 mốc thời gian (50ms và 220ms) để đón cả trường hợp sidebar trượt ra có animation
-            setTimeout(() => scrollTocToCurrentChapter(true), 50);
-            setTimeout(() => scrollTocToCurrentChapter(false), 220);
-        }
-    }, true);
-
-    // 8. Theo dõi trạng thái đóng/mở của Sidebar Mục lục và cập nhật tiêu đề chương định kỳ
-    setInterval(() => {
-        detectCurrentChapterFromView();
-
-        const sidebar = getTocSidebar();
-        const isOpenNow = isElementVisible(sidebar);
-        if (isOpenNow && !wasSidebarOpen) {
-            setTimeout(() => scrollTocToCurrentChapter(true), 40);
-        }
-        wasSidebarOpen = isOpenNow;
-    }, 350);
-})();

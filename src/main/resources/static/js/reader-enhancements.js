@@ -25,13 +25,13 @@
             #dreader-current-chapter-badge {
                 display: inline-flex;
                 align-items: center;
-                gap: 5px;
-                max-width: 180px;
-                padding: 3px 9px;
-                margin-left: 5px;
+                gap: 6px;
+                max-width: 280px;
+                padding: 4px 12px;
+                margin-left: 4px;
                 border-radius: 999px;
-                background: rgba(99, 102, 241, 0.16);
-                border: 1px solid rgba(129, 140, 248, 0.4);
+                background: rgba(129, 140, 248, 0.14);
+                border: 1px solid rgba(129, 140, 248, 0.28);
                 color: #c7d2fe;
                 font-size: 12px;
                 font-weight: 600;
@@ -42,32 +42,71 @@
                 transition: all 0.2s ease;
                 vertical-align: middle;
                 flex-shrink: 1;
-                min-width: 50px;
+                min-width: 60px;
                 line-height: 1.4;
             }
             #dreader-current-chapter-badge:hover {
-                background: rgba(99, 102, 241, 0.32);
-                border-color: rgba(129, 140, 248, 0.65);
+                background: rgba(129, 140, 248, 0.24);
+                border-color: rgba(165, 180, 252, 0.55);
                 color: #ffffff;
             }
+            /* Giao diện Sáng (Light) — Tương phản sắc nét */
+            [data-theme="light"] #dreader-current-chapter-badge {
+                background: rgba(79, 70, 229, 0.1) !important;
+                border: 1px solid rgba(79, 70, 229, 0.28) !important;
+                color: #3730a3 !important;
+            }
+            [data-theme="light"] #dreader-current-chapter-badge:hover {
+                background: rgba(79, 70, 229, 0.18) !important;
+                border-color: #4338ca !important;
+                color: #1e1b4b !important;
+            }
+            /* Giao diện Giấy cổ điển (Sepia) — Tương phản ấm rõ nét */
+            [data-theme="sepia"] #dreader-current-chapter-badge {
+                background: rgba(180, 83, 9, 0.12) !important;
+                border: 1px solid rgba(180, 83, 9, 0.34) !important;
+                color: #78350f !important;
+            }
+            [data-theme="sepia"] #dreader-current-chapter-badge:hover {
+                background: rgba(180, 83, 9, 0.2) !important;
+                border-color: #92400e !important;
+                color: #451a03 !important;
+            }
+            /* Giao diện Xanh dịu mắt (Mint) — Chữ xanh rừng đậm sắc nét */
+            [data-theme="mint"] #dreader-current-chapter-badge,
+            [data-theme="green"] #dreader-current-chapter-badge {
+                background: rgba(45, 106, 46, 0.14) !important;
+                border: 1px solid rgba(45, 106, 46, 0.36) !important;
+                color: #14361d !important;
+            }
+            [data-theme="mint"] #dreader-current-chapter-badge:hover,
+            [data-theme="green"] #dreader-current-chapter-badge:hover {
+                background: rgba(45, 106, 46, 0.22) !important;
+                border-color: #2d5421 !important;
+                color: #0a210f !important;
+            }
             #dreader-current-chapter-badge::before {
-                content: "📖";
-                font-size: 11px;
+                content: "";
+                width: 6px;
+                height: 6px;
+                border-radius: 50%;
+                background: currentColor;
+                opacity: 0.78;
                 flex-shrink: 0;
             }
             @media (max-width: 1380px) {
                 #dreader-current-chapter-badge {
-                    max-width: 150px;
+                    max-width: 220px;
                 }
             }
-            @media (max-width: 1250px) {
+            @media (max-width: 1120px) {
                 #dreader-current-chapter-badge {
-                    max-width: 130px;
+                    max-width: 165px;
                 }
             }
-            @media (max-width: 1000px) {
+            @media (max-width: 820px) {
                 #dreader-current-chapter-badge {
-                    max-width: 110px;
+                    max-width: 120px;
                 }
             }
             .dreader-toc-flash {
@@ -96,12 +135,18 @@
     let deepSearchAttemptedFor = '';
     let pollTimer = null;
     let wasSidebarOpen = false;
+    let lastNavLabel = '';
+    let lastNavAt = 0;
 
     function getReaderObj() {
         try {
             if (typeof Reader !== 'undefined' && Reader) return Reader;
         } catch (e) {}
         return window.Reader || null;
+    }
+
+    function getEpubBook(reader) {
+        return reader?.bookData || (reader?.book?.spine ? reader.book : null);
     }
 
     function extractChapterNumber(text) {
@@ -201,14 +246,15 @@
         }
 
         const reader = getReaderObj();
+        const epubBook = getEpubBook(reader);
 
         // Nguồn 3: Đối chiếu tọa độ hiện tại (rendition.location) với Mục lục gốc của sách
-        if (reader && reader.rendition && reader.book) {
+        if (reader && reader.rendition && epubBook) {
             const loc = reader.rendition.location;
             const currentHref = loc?.start?.href;
             const currentIndex = loc?.start?.index;
 
-            if (currentHref && reader.book.navigation?.toc) {
+            if (currentHref && epubBook.navigation?.toc) {
                 const normCurrent = normalizePath(currentHref);
                 const flatToc = [];
                 const flatten = (items) => {
@@ -218,7 +264,7 @@
                         if (it.subitems) flatten(it.subitems);
                     });
                 };
-                flatten(reader.book.navigation.toc);
+                flatten(epubBook.navigation.toc);
 
                 const matchedToc = flatToc.find(it => {
                     const normIt = normalizePath(it.href);
@@ -254,7 +300,7 @@
                 }
 
                 const docTitle = (iframeDoc.title || '').replace(/\s+/g, ' ').trim();
-                const bookTitle = (reader.book.packaging?.metadata?.title || '').trim();
+                const bookTitle = (epubBook.packaging?.metadata?.title || '').trim();
                 if (docTitle && docTitle.toLowerCase() !== 'untitled' && docTitle.toLowerCase() !== 'unknown' && docTitle !== bookTitle) {
                     updateTopChapterBadge(docTitle);
                     return;
@@ -271,10 +317,23 @@
     // 5. Vá book.spine.get() & chống onResized kéo ngược chương cũ
     function patchBookAndRendition() {
         const reader = getReaderObj();
-        if (!reader || !reader.book || !reader.rendition) return;
-        const book = reader.book;
+        const book = getEpubBook(reader);
+        if (!reader || !book || !reader.rendition) return;
         const rendition = reader.rendition;
         if (!book.isOpen || !book.spine || !book.spine.spineItems) return;
+
+        if (!reader._dreaderNavPatched && typeof reader.navigateToChapter === 'function') {
+            reader._dreaderNavPatched = true;
+            const origNav = reader.navigateToChapter.bind(reader);
+            reader.navigateToChapter = async function(item, tocIndex = -1) {
+                if (item) {
+                    try {
+                        onChapterNavigated(item.label, item.href, null, tocIndex);
+                    } catch (e) {}
+                }
+                return origNav(item, tocIndex);
+            };
+        }
 
         if (!rendition._dreaderResizePatched) {
             rendition._dreaderResizePatched = true;
@@ -400,8 +459,8 @@
         deepSearchAttemptedFor = wantedLabel;
 
         const reader = getReaderObj();
-        if (!reader || !reader.book || !reader.rendition) return;
-        const book = reader.book;
+        const book = getEpubBook(reader);
+        if (!reader || !book || !reader.rendition) return;
         const spineItems = book.spine?.spineItems;
         if (!spineItems || spineItems.length <= 1) return;
 
@@ -458,11 +517,6 @@
         style.id = 'dreader-anti-clip-css';
         style.textContent = `
             html, body {
-                max-width: 100% !important;
-                width: 100% !important;
-                margin: 0 auto !important;
-                padding-left: 40px !important;
-                padding-right: 40px !important;
                 box-sizing: border-box !important;
                 overflow-x: hidden !important;
             }
@@ -518,6 +572,8 @@
             }
 
             iframeDoc._isolatedForLabel = desiredLabel;
+            window.TTSEngine?.invalidateSentenceCache?.();
+            window.TTSEngine?.clearAudioBlobCache?.();
             [document.querySelector('.epub-container'), document.getElementById('viewer'), iframeDoc.scrollingElement].forEach(s => {
                 if (s) s.scrollTop = 0;
             });
@@ -598,6 +654,65 @@
         }
     }
 
+    function onChapterNavigated(label, itemHref = '', tocEl = null, tocIndex = -1) {
+        const cleanLabel = (label || '').replace(/\s+/g, ' ').trim();
+        if (!cleanLabel) return;
+
+        const now = Date.now();
+        if (cleanLabel === lastNavLabel && (now - lastNavAt) < 150) {
+            return;
+        }
+        lastNavLabel = cleanLabel;
+        lastNavAt = now;
+
+        window.TTSEngine?.invalidateSentenceCache?.();
+
+        patchBookAndRendition();
+        desiredLabel = cleanLabel;
+        deepSearchAttemptedFor = '';
+        isNavigatingToc = true;
+
+        const allTocItems = Array.from(document.querySelectorAll('.toc-item, #tocList li, #tocList a, [data-href]'));
+        let matchedEl = tocEl;
+        if (!matchedEl && allTocItems.length > 0) {
+            if (typeof tocIndex === 'number' && tocIndex >= 0 && tocIndex < allTocItems.length) {
+                matchedEl = allTocItems[tocIndex];
+            } else {
+                matchedEl = allTocItems.find(el => (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase() === cleanLabel.toLowerCase())
+                         || allTocItems.find(el => itemHref && el.dataset.href && (el.dataset.href === itemHref || itemHref.includes(el.dataset.href)));
+            }
+        }
+        targetTocEl = matchedEl;
+
+        const curIdx = matchedEl ? allTocItems.indexOf(matchedEl) : tocIndex;
+        desiredNextLabel = (curIdx !== -1 && curIdx + 1 < allTocItems.length)
+            ? (allTocItems[curIdx + 1].textContent || '').replace(/\s+/g, ' ').trim()
+            : '';
+
+        if (!desiredNextLabel) {
+            const curChapNum = extractChapterNumber(cleanLabel);
+            if (curChapNum) desiredNextLabel = `Chương ${parseInt(curChapNum, 10) + 1}`;
+        }
+
+        lockSingleActiveToc();
+        updateTopChapterBadge(desiredLabel);
+
+        if (pollTimer) clearInterval(pollTimer);
+        let attempts = 0;
+        pollTimer = setInterval(() => {
+            attempts++;
+            lockSingleActiveToc();
+            const done = processLoadedIframe(attempts);
+            if ((done && attempts >= 4) || attempts > 35) {
+                clearInterval(pollTimer);
+                pollTimer = null;
+                setTimeout(() => { isNavigatingToc = false; }, 300);
+            }
+        }, 80);
+    }
+
+    window.onDReaderChapterNavigated = onChapterNavigated;
+
     document.addEventListener('click', (e) => {
         try {
             // Khi bấm nút qua chương (< hoặc >), reset desiredLabel để tự nhận diện chương mới
@@ -610,33 +725,9 @@
             if (tocItem) {
                 const inSidebar = tocItem.closest('#tocSidebar, .toc-sidebar, .sidebar, #tocList, .toc-list, aside');
                 if (inSidebar || tocItem.classList.contains('toc-item')) {
-                    patchBookAndRendition();
-                    targetTocEl = tocItem;
-                    desiredLabel = (tocItem.textContent || '').replace(/\s+/g, ' ').trim();
-                    deepSearchAttemptedFor = '';
-                    isNavigatingToc = true;
-
-                    const allTocItems = Array.from(document.querySelectorAll('.toc-item, #tocList li, #tocList a, [data-href]'));
-                    const currentIndex = allTocItems.indexOf(tocItem);
-                    desiredNextLabel = (currentIndex !== -1 && currentIndex + 1 < allTocItems.length)
-                        ? (allTocItems[currentIndex + 1].textContent || '').replace(/\s+/g, ' ').trim()
-                        : '';
-
-                    lockSingleActiveToc();
-                    updateTopChapterBadge(desiredLabel);
-
-                    if (pollTimer) clearInterval(pollTimer);
-                    let attempts = 0;
-                    pollTimer = setInterval(() => {
-                        attempts++;
-                        lockSingleActiveToc();
-                        const done = processLoadedIframe(attempts);
-                        if ((done && attempts >= 4) || attempts > 35) {
-                            clearInterval(pollTimer);
-                            pollTimer = null;
-                            setTimeout(() => { isNavigatingToc = false; }, 300);
-                        }
-                    }, 80);
+                    const label = (tocItem.textContent || '').replace(/\s+/g, ' ').trim();
+                    const itemHref = tocItem.dataset.href || '';
+                    onChapterNavigated(label, itemHref, tocItem);
                     return;
                 }
             }
@@ -667,4 +758,34 @@
             wasSidebarOpen = isOpenNow;
         } catch (err) {}
     }, 350);
+
+    // Safety Net: Bắt triệt để mọi hành động đổi sách hoặc chuyển trang để reset TTS sạch sẽ
+    (function initBookSwitchTtsSafetyNet() {
+        let lastKnownBookId = null;
+
+        document.addEventListener('click', (e) => {
+            const isSwitchBookAction = e.target.closest(
+                '#btnBackToLibrary, #logoHome, .book-card, .library-card, .book-item, [onclick*="openReader"], [data-book-id]'
+            );
+            if (isSwitchBookAction) {
+                if (window.TTSEngine && typeof window.TTSEngine.hardReset === 'function') {
+                    window.TTSEngine.hardReset();
+                }
+            }
+        }, true);
+
+        setInterval(() => {
+            try {
+                const currentBookId = window.Reader?.bookId || null;
+                if (currentBookId !== lastKnownBookId) {
+                    if (lastKnownBookId !== null && currentBookId !== null && lastKnownBookId !== currentBookId) {
+                        if (window.TTSEngine && typeof window.TTSEngine.hardReset === 'function') {
+                            window.TTSEngine.hardReset();
+                        }
+                    }
+                    lastKnownBookId = currentBookId;
+                }
+            } catch (err) {}
+        }, 350);
+    })();
 })();

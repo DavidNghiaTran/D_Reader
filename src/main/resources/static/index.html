@@ -14,7 +14,7 @@
 
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📖</text></svg>">
     <!-- CSS -->
-    <link rel="stylesheet" href="/css/app.css?v=130">
+    <link rel="stylesheet" href="/css/app.css?v=137">
 
     <!-- EPUB.js & JSZip Libraries -->
     <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
@@ -37,7 +37,7 @@
             <button class="btn btn-primary" id="btnUploadModal">
                 <i class="ri-upload-cloud-2-line"></i> Tải sách mới
             </button>
-            <button class="btn btn-secondary" id="btnExitApp" title="Thoát ứng dụng D_Reader" style="color:#f87171;border-color:rgba(239,68,68,0.3);">
+            <button class="btn btn-secondary btn-exit-app" id="btnExitApp" title="Thoát ứng dụng D_Reader">
                 <i class="ri-shut-down-line"></i> Thoát
             </button>
         </div>
@@ -76,7 +76,7 @@
             </div>
 
             <div class="section-header">
-                <h2><i class="ri-book-shelf-line"></i> Tủ sách của bạn</h2>
+                <h2><i class="ri-book-shelf-line"></i> Tủ sách của bạn <span id="libraryBookCount" class="section-count"></span></h2>
             </div>
 
             <!-- Book Grid -->
@@ -116,47 +116,110 @@
                         <i class="ri-arrow-left-line"></i> <span>Thư viện</span>
                     </button>
                     <button class="btn btn-secondary btn-icon" id="btnToggleToc" title="Mục lục & Dấu trang (M)">
-                        <i class="ri-menu-line"></i>
+                        <i class="ri-menu-2-line"></i>
                     </button>
                     <button class="btn btn-secondary btn-icon" id="btnAddBookmark" title="Đánh dấu trang (B)">
-                        <i class="ri-bookmark-add-line"></i>
+                        <i class="ri-bookmark-3-line"></i>
                     </button>
+                    <div class="toolbar-divider"></div>
                     <div class="current-book-title" id="currentBookTitle">Tiêu đề sách</div>
                     <span id="saveIndicator" class="save-indicator"><i class="ri-check-line"></i> <span>Đã lưu</span></span>
                 </div>
                 <div class="toolbar-right">
-                    <select id="selectTheme" class="select-control" title="Chế độ màu">
-                        <option value="dark">🌙 Tối</option>
-                        <option value="light">☀️ Sáng</option>
-                        <option value="sepia">📜 Sepia</option>
-                        <option value="mint">🌿 Mint</option>
-                    </select>
-                    <select id="selectFont" class="select-control" title="Font chữ">
-                        <option value="sans-serif">Sans-serif</option>
-                        <option value="serif">Serif</option>
-                        <option value="lora">Lora</option>
-                    </select>
-                    <select id="selectReadMode" class="select-control" title="Chế độ đọc">
-                        <option value="scrolled-doc">↕ Cuộn</option>
-                        <option value="paginated">⇄ Lật</option>
-                    </select>
-                    <select id="selectContentWidth" class="select-control" title="Độ rộng trang đọc">
-                        <option value="standard">📏 1000px</option>
-                        <option value="wide" selected>📐 1350px</option>
-                        <option value="extra">📐 1600px</option>
-                        <option value="full">↔ Tràn viền</option>
-                        <option value="columns">📖 2 cột</option>
-                    </select>
-                    <div class="font-size-control">
-                        <button class="btn btn-secondary btn-icon" id="btnFontLess" title="Thu nhỏ chữ (Phím -)"><i class="ri-subtract-line"></i></button>
-                        <span id="fontSizeDisplay">16px</span>
-                        <button class="btn btn-secondary btn-icon" id="btnFontMore" title="Phóng to chữ (Phím +)"><i class="ri-add-line"></i></button>
+                    <div class="font-size-control" title="Cỡ chữ đọc">
+                        <button class="btn btn-secondary btn-icon" id="btnFontLess" title="Thu nhỏ chữ"><i class="ri-subtract-line"></i></button>
+                        <span id="fontSizeDisplay">22px</span>
+                        <button class="btn btn-secondary btn-icon" id="btnFontMore" title="Phóng to chữ"><i class="ri-add-line"></i></button>
                     </div>
-                    <button class="btn btn-secondary btn-icon" id="btnFullscreen" title="Toàn màn hình (F)">
-                        <i class="ri-fullscreen-line"></i>
-                    </button>
+
+                    <div class="display-popover-anchor">
+                        <button class="btn btn-secondary toolbar-appearance-btn" id="btnDisplaySettings" title="Giao diện, phông chữ & bố cục trang đọc">
+                            <i class="ri-font-size-2"></i>
+                            <span>Hiển thị</span>
+                            <i class="ri-arrow-down-s-line chevron-icon"></i>
+                        </button>
+                        <div class="display-popover" id="displaySettingsPopover">
+                            <div class="display-popover-header">
+                                <span><i class="ri-palette-line"></i> Tùy chỉnh trang đọc</span>
+                                <button class="btn-close-popover" id="btnCloseDisplayPopover" title="Đóng"><i class="ri-close-line"></i></button>
+                            </div>
+                            <div class="display-popover-section">
+                                <label>Màu nền</label>
+                                <div class="theme-swatch-grid">
+                                    <button type="button" class="theme-swatch-btn" data-theme="dark">
+                                        <span class="swatch-dot swatch-dark"></span><span>Tối</span>
+                                    </button>
+                                    <button type="button" class="theme-swatch-btn" data-theme="light">
+                                        <span class="swatch-dot swatch-light"></span><span>Sáng</span>
+                                    </button>
+                                    <button type="button" class="theme-swatch-btn" data-theme="sepia">
+                                        <span class="swatch-dot swatch-sepia"></span><span>Sepia</span>
+                                    </button>
+                                    <button type="button" class="theme-swatch-btn" data-theme="mint">
+                                        <span class="swatch-dot swatch-mint"></span><span>Mint</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="display-popover-section">
+                                <label>Phông chữ</label>
+                                <div class="segmented-grid cols-3">
+                                    <button type="button" class="seg-choice-btn font-choice-btn" data-font="sans-serif" style="font-family: var(--font-reader-sans);">Sans</button>
+                                    <button type="button" class="seg-choice-btn font-choice-btn" data-font="serif" style="font-family: var(--font-reader-serif);">Serif</button>
+                                    <button type="button" class="seg-choice-btn font-choice-btn" data-font="lora" style="font-family: var(--font-reader-lora);">Lora</button>
+                                </div>
+                            </div>
+                            <div class="display-popover-section">
+                                <label>Chế độ đọc</label>
+                                <div class="segmented-grid cols-2">
+                                    <button type="button" class="seg-choice-btn flow-choice-btn" data-flow="scrolled-doc"><i class="ri-scroll-to-bottom-line"></i> Cuộn dọc</button>
+                                    <button type="button" class="seg-choice-btn flow-choice-btn" data-flow="paginated"><i class="ri-book-open-line"></i> Lật trang</button>
+                                </div>
+                            </div>
+                            <div class="display-popover-section">
+                                <label>Khổ trang</label>
+                                <div class="width-choice-grid">
+                                    <button type="button" class="seg-choice-btn width-choice-btn" data-width="standard">Gọn</button>
+                                    <button type="button" class="seg-choice-btn width-choice-btn" data-width="wide">Chuẩn</button>
+                                    <button type="button" class="seg-choice-btn width-choice-btn" data-width="extra">Rộng</button>
+                                    <button type="button" class="seg-choice-btn width-choice-btn" data-width="full">Toàn màn</button>
+                                    <button type="button" class="seg-choice-btn width-choice-btn" data-width="columns">2 cột</button>
+                                </div>
+                            </div>
+                            <div class="sr-only-controls" aria-hidden="true">
+                                <select id="selectTheme">
+                                    <option value="dark">Tối</option>
+                                    <option value="light">Sáng</option>
+                                    <option value="sepia">Sepia</option>
+                                    <option value="mint">Mint</option>
+                                </select>
+                                <select id="selectFont">
+                                    <option value="sans-serif">Sans-serif</option>
+                                    <option value="serif">Serif</option>
+                                    <option value="lora">Lora</option>
+                                </select>
+                                <select id="selectReadMode">
+                                    <option value="scrolled-doc">Cuộn</option>
+                                    <option value="paginated">Lật</option>
+                                </select>
+                                <select id="selectContentWidth">
+                                    <option value="standard">Gọn</option>
+                                    <option value="wide" selected>Chuẩn</option>
+                                    <option value="extra">Rộng</option>
+                                    <option value="full">Toàn màn</option>
+                                    <option value="columns">2 cột</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
                     <button class="btn btn-secondary btn-icon" id="btnOpenReplaceRules" title="Bộ lọc từ & Regex thay thế">
                         <i class="ri-filter-3-line"></i>
+                    </button>
+                    <button class="btn btn-secondary btn-icon" id="btnToggleZen" title="Chế độ tập trung (Z)">
+                        <i class="ri-eye-off-line"></i>
+                    </button>
+                    <button class="btn btn-secondary btn-icon" id="btnFullscreen" title="Toàn màn hình (F)">
+                        <i class="ri-fullscreen-line"></i>
                     </button>
                 </div>
             </div>
@@ -255,11 +318,11 @@
                     <span id="sleepTimerLabel">Hẹn giờ</span>
                 </button>
                 <div class="sleep-timer-dropdown" id="sleepTimerDropdown">
-                    <button class="sleep-timer-option" data-minutes="15">⏱ 15 phút</button>
-                    <button class="sleep-timer-option" data-minutes="30">⏱ 30 phút</button>
-                    <button class="sleep-timer-option" data-minutes="60">⏱ 60 phút</button>
-                    <button class="sleep-timer-option" data-minutes="chapter">📖 Hết chương</button>
-                    <button class="sleep-timer-option" data-minutes="0">✖ Tắt hẹn giờ</button>
+                    <button class="sleep-timer-option" data-minutes="15"><i class="ri-timer-line"></i> 15 phút</button>
+                    <button class="sleep-timer-option" data-minutes="30"><i class="ri-timer-line"></i> 30 phút</button>
+                    <button class="sleep-timer-option" data-minutes="60"><i class="ri-timer-line"></i> 60 phút</button>
+                    <button class="sleep-timer-option" data-minutes="chapter"><i class="ri-book-open-line"></i> Hết chương</button>
+                    <button class="sleep-timer-option" data-minutes="0"><i class="ri-close-circle-line"></i> Tắt hẹn giờ</button>
                 </div>
             </div>
 
@@ -278,13 +341,19 @@
             <div class="tts-popover-body">
                 <!-- Voice -->
                 <div class="popover-row">
-                    <div style="display:flex;justify-content:space-between;align-items:center;">
-                        <label><i class="ri-user-voice-line"></i> Giọng đọc</label>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+                        <label><i class="ri-user-voice-line"></i> Giọng đọc (Nữ)</label>
                         <span id="ttsEngineStatusBadge" class="tts-engine-badge">Đang kiểm tra...</span>
                     </div>
-                    <select id="selectVoice" class="select-control" style="width:100%;">
-                        <option>Đang tải giọng...</option>
-                    </select>
+                    <div class="voice-select-row">
+                        <select id="selectVoice" class="select-control">
+                            <option>Đang tải giọng...</option>
+                        </select>
+                        <button type="button" id="btnPreviewVoice" class="btn-preview-voice" title="Nghe thử giọng đang chọn">
+                            <i class="ri-volume-up-line"></i>
+                        </button>
+                    </div>
+                    <div id="ttsVoiceDesc" class="tts-voice-desc"></div>
                 </div>
                 <!-- Speed -->
                 <div class="popover-row">
@@ -417,11 +486,11 @@
 <div id="toastContainer" class="toast-container"></div>
 
 <!-- JS Application Scripts -->
-<script src="/js/reader.js?v=130"></script>
-<script src="/js/reader-enhancements.js?v=130"></script>
-<script src="/js/tts-engine.js?v=130"></script>
-<script src="/js/library.js?v=130"></script>
-<script src="/js/app.js?v=130"></script>
+<script src="/js/reader.js?v=139"></script>
+<script src="/js/reader-enhancements.js?v=139"></script>
+<script src="/js/tts-engine.js?v=139"></script>
+<script src="/js/library.js?v=139"></script>
+<script src="/js/app.js?v=139"></script>
 </body>
 </html>
 

@@ -8,6 +8,8 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFRun;
@@ -187,5 +189,76 @@ class FormatConverterTest {
         EpubParser.Metadata meta = EpubParser.parseEpub(new File(epubPath));
         assertEquals(1, meta.getTotalChapters());
         assertTrue(meta.getChapters().get(0).getTitle().contains("Chương 1"));
+    }
+
+    @Test
+    void testPalmDocLz77DecompressionWithOverlap() {
+        // 'A' (0x41), then distance=1 length=5 -> pair = (1 << 3) | (5 - 3) = 0x000A -> 0x80 | 0x00 = 0x80, 0x0A
+        // Followed by 0xC1 (' ' + ('A' == 0xC1 ^ 0x80)), and literal count=2 ('B', 'C')
+        byte[] compressed = new byte[]{
+                0x41,
+                (byte) 0x80, 0x0A,
+                (byte) 0xC1,
+                0x02, 'B', 'C'
+        };
+        byte[] decompressed = FormatConverterService.decompressPalmDocLz77(compressed);
+        assertEquals("AAAAAA ABC", new String(decompressed, StandardCharsets.US_ASCII));
+    }
+
+    @Test
+    void testPdfDuplicateBookmarksOnSamePage(@TempDir Path tempDir) throws Exception {
+        FormatConverterService converter = createConverter(tempDir);
+        byte[] pdfBytes;
+        try (PDDocument doc = new PDDocument();
+             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            PDPage p1 = new PDPage();
+            doc.addPage(p1);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, p1)) {
+                cs.beginText();
+                cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                cs.newLineAtOffset(50, 700);
+                cs.showText("Unique text on page one.");
+                cs.endText();
+            }
+
+            PDPage p2 = new PDPage();
+            doc.addPage(p2);
+            try (PDPageContentStream cs = new PDPageContentStream(doc, p2)) {
+                cs.beginText();
+                cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
+                cs.newLineAtOffset(50, 700);
+                cs.showText("Unique text on page two.");
+                cs.endText();
+            }
+
+            PDDocumentOutline outline = new PDDocumentOutline();
+            doc.getDocumentCatalog().setDocumentOutline(outline);
+
+            PDOutlineItem bm1 = new PDOutlineItem();
+            bm1.setTitle("Part 1");
+            bm1.setDestination(p1);
+            outline.addLast(bm1);
+
+            PDOutlineItem bmDupSamePage = new PDOutlineItem();
+            bmDupSamePage.setTitle("Section 1.1");
+            bmDupSamePage.setDestination(p1);
+            outline.addLast(bmDupSamePage);
+
+            PDOutlineItem bm2 = new PDOutlineItem();
+            bm2.setTitle("Part 2");
+            bm2.setDestination(p2);
+            outline.addLast(bm2);
+
+            doc.save(baos);
+            pdfBytes = baos.toByteArray();
+        }
+
+        MockMultipartFile file = new MockMultipartFile("file", "dup_bookmarks.pdf", "application/pdf", pdfBytes);
+        String epubPath = converter.convertToEpubAndStore(file, "PDF");
+        EpubParser.Metadata meta = EpubParser.parseEpub(new File(epubPath));
+
+        assertEquals(2, meta.getTotalChapters());
+        assertEquals("Part 1", meta.getChapters().get(0).getTitle());
+        assertEquals("Part 2", meta.getChapters().get(1).getTitle());
     }
 }

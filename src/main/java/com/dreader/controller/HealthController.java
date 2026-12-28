@@ -42,7 +42,7 @@ public class HealthController {
             health.put("status", "DOWN");
         }
 
-        health.put("ttsEngine", "Google TTS");
+        health.put("ttsEngine", "Edge Neural TTS + Google TTS");
 
         return ResponseEntity.ok(health);
     }
