@@ -6,6 +6,10 @@ import org.springframework.boot.CommandLineRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.util.Locale;
+
 @Component
 public class DatabaseMigrationRunner implements CommandLineRunner {
 
@@ -18,6 +22,20 @@ public class DatabaseMigrationRunner implements CommandLineRunner {
 
     @Override
     public void run(String... args) {
+        DataSource dataSource = jdbcTemplate.getDataSource();
+        if (dataSource != null) {
+            try (Connection conn = dataSource.getConnection()) {
+                String product = conn.getMetaData().getDatabaseProductName();
+                String lower = product == null ? "" : product.toLowerCase(Locale.ROOT);
+                if (!lower.contains("mysql") && !lower.contains("mariadb")) {
+                    log.info("[DB Migration] Embedded database detected ({}), skipping MySQL-specific ALTER migrations.", product);
+                    return;
+                }
+            } catch (Exception e) {
+                log.warn("[DB Migration] Unable to detect database product: {}", e.getMessage());
+            }
+        }
+
         try {
             jdbcTemplate.execute("ALTER TABLE books " +
                     "MODIFY COLUMN isbn VARCHAR(255) DEFAULT NULL, " +

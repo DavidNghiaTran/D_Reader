@@ -1,0 +1,29 @@
+dreader:
+  data-dir: ${DREADER_DATA_DIR:${user.home}/D_Reader_Data}
+
+spring:
+  datasource:
+    url: jdbc:h2:file:${dreader.data-dir}/db/d_reader_db;MODE=MySQL;DATABASE_TO_LOWER=TRUE;AUTO_SERVER=TRUE
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.H2Dialect
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema-standalone.sql
+
+storage:
+  location:
+    books: ${dreader.data-dir}/storage/books
+    covers: ${dreader.data-dir}/storage/covers
+    tts-cache: ${dreader.data-dir}/storage/tts_cache
+
+logging:
+  file:
+    name: ${dreader.data-dir}/logs/d_reader.log

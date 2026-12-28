@@ -4,6 +4,27 @@
 
 ---
 
+## ⬇️ Dành Cho Người Dùng Mới (Windows — Không Cần Cài Java/MySQL)
+
+Bạn **không cần cài đặt Java, Maven hay MySQL** để sử dụng:
+
+1. Truy cập mục **Releases** trên trang GitHub của dự án và tải về **1 trong 2 bản**:
+   - **Bản cài đặt (Khuyên dùng):** `D_Reader-x.x.x.exe` — bấm chạy để cài vào máy và tự tạo lối tắt trên Desktop / Start Menu.
+   - **Bản di động (Portable):** `D_Reader-Windows-Portable.zip` — giải nén ra thư mục bất kỳ rồi mở `D_Reader\D_Reader.exe`.
+2. Mở **`D_Reader.exe`**, ứng dụng sẽ tự động khởi động máy chủ ngầm (dùng cơ sở dữ liệu nhúng H2) và bật cửa sổ đọc sách riêng (App Mode trên Microsoft Edge / Google Chrome).
+3. **Dữ liệu của bạn được lưu tự động tại:** `C:\Users\<TenBan>\D_Reader_Data` (gồm cơ sở dữ liệu, tệp sách, ảnh bìa, cache TTS và log). Khi cập nhật phiên bản mới, toàn bộ sách và tiến độ đọc vẫn được giữ nguyên.
+
+### Tự đóng gói `.exe` từ mã nguồn (trên Windows)
+```powershell
+.\build-exe.ps1 -AppVersion 1.0.0
+```
+Kết quả xuất ra trong thư mục `dist/`:
+- `dist\D_Reader\D_Reader.exe` (bản chạy trực tiếp)
+- `dist\D_Reader-Windows-Portable.zip` (bản nén chia sẻ cho máy khác)
+- `dist\D_Reader-1.0.0.exe` (bộ cài đặt 1 file — tự tạo nếu máy có sẵn WiX Toolset; trên GitHub Actions `release-windows.yml` sẽ tự động đóng gói cả hai khi gắn tag `v*`).
+
+---
+
 ## ✨ Tính Năng Nổi Bật
 
 ### 1. Quản lý Thư viện & Xử lý Đa định dạng (Unified EPUB Converter)

@@ -1,0 +1,68 @@
+name: Build Windows EXE Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'App version (e.g. 1.0.0)'
+        required: false
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.version }}") {
+            $v = "${{ inputs.version }}"
+          } else {
+            $ref = "${{ github.ref_name }}"
+            $v = $ref -replace '^v', ''
+          }
+          if (-not $v) { $v = "1.0.0" }
+          "app_version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build Windows EXE installer and Portable ZIP
+        shell: pwsh
+        run: pwsh -ExecutionPolicy Bypass -File build-exe.ps1 -AppVersion "${{ steps.ver.outputs.app_version }}"
+
+      - name: Verify artifacts
+        shell: pwsh
+        run: Get-ChildItem dist | Select-Object Name, @{Name='SizeMB';Expression={[Math]::Round($_.Length/1MB,2)}}
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.exe
+            dist/*.zip
+
+      - name: Upload workflow artifacts (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: D_Reader-Windows-v${{ steps.ver.outputs.app_version }}
+          path: |
+            dist/*.exe
+            dist/*.zip
